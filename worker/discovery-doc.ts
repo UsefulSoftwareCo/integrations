@@ -1,3 +1,4 @@
+import { verifiedDiscovery, withVerifiedSurfaces } from "../src/lib/verified-discovery.ts";
 import type { Env } from "./env.ts";
 import type { DiscoverData } from "../src/lib/surface-sections.ts";
 import { isDenylisted } from "../src/lib/catalog-denylist.ts";
@@ -10,13 +11,21 @@ export async function discoveryKvGet(env: Env, domain: string): Promise<string |
   // A denylisted domain has no record, whatever KV still holds: the row is
   // re-imported by every sync, so rejection has to happen at read time too.
   if (isDenylisted(canonical)) return null;
-  const raw = await env.DISCOVERY.get(canonical);
-  if (raw) return raw;
-  for (const alias of aliasesOf(canonical)) {
-    const aliasRaw = await env.DISCOVERY.get(alias);
-    if (aliasRaw) return aliasRaw;
+  let raw = await env.DISCOVERY.get(canonical);
+  if (!raw) {
+    for (const alias of aliasesOf(canonical)) {
+      raw = await env.DISCOVERY.get(alias);
+      if (raw) break;
+    }
   }
-  return null;
+  // Repair pre-deploy KV rows on read, including rows with no surfaces.
+  if (!raw || !verifiedDiscovery(canonical)) return raw;
+  try {
+    const stored = JSON.parse(raw) as { result?: DiscoverData };
+    return JSON.stringify({ ...stored, result: withVerifiedSurfaces(canonical, stored.result ?? {}) });
+  } catch {
+    return null; // fall back to the baked document
+  }
 }
 
 /** This loader feeds the domain pages, the `/api/{domain}/surface` endpoint and

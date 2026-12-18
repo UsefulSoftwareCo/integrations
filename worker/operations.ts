@@ -9,6 +9,7 @@
  */
 import { Effect, Schema } from "effect";
 import { detect } from "../src/lib/detect.ts";
+import { withVerifiedSurfaces } from "../src/lib/verified-discovery.ts";
 import { discover, type ChatFn, type DiscoverEvent, type WebBackend } from "../src/lib/discover.ts";
 import { naiveWeb } from "../src/lib/contextdev.ts";
 import { Credential, CredentialType, DISCOVERY_VERSION, Surface } from "../src/lib/discovery-schema.ts";
@@ -151,10 +152,12 @@ export const packDiscovery = (domain: string, detect: unknown, disc: Awaited<Ret
       detect,
       usedLlm,
       discoveredAt: new Date().toISOString(),
-      summary: disc?.summary,
-      description: disc?.description,
-      credentials: coerceCredentials(disc?.credentials),
-      surfaces: disc?.surfaces,
+      ...withVerifiedSurfaces(domain, {
+        summary: disc?.summary,
+        description: disc?.description,
+        credentials: coerceCredentials(disc?.credentials),
+        surfaces: disc?.surfaces,
+      }),
     }),
   );
 

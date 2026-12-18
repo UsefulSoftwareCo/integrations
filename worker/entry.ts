@@ -33,7 +33,7 @@ import { McpDurableObject } from "./mcp-do.ts";
 
 // Bump when detect/discover output shape or logic changes, so the edge Cache API
 // (which survives deploys) stops serving results produced by the old code.
-const CACHE_VERSION = "21"; // 21: dynamic API responses carry CORS headers
+const CACHE_VERSION = "22"; // 22: verified discovery surfaces survive refresh
 const API_JSON_CACHE_VERSION = "1";
 
 // The discovery-loop model. gpt-5.4 drives the agentic tool-calling loop
@@ -87,12 +87,6 @@ function wireAi(env: Env): void {
     const toolCalls = (message.tool_calls ?? []).map((tc) => ({ id: tc.id, name: tc.function.name, arguments: parseArgs(tc.function.arguments) }));
     return { message, toolCalls };
   });
-}
-
-/** Prior surfaces for a domain: the same stored-or-baseline document the domain
- * page renders, whose slugs the prerendered pages already link to. */
-async function priorSurfaces(env: Env, origin: string, domain: string): Promise<Surface[]> {
-  return (await discoveryDoc(env, origin, domain))?.surfaces ?? [];
 }
 
 async function persistDiscovery(env: Env, result: { domain?: string; surfaces?: readonly unknown[]; summary?: unknown; discoveredAt?: string }, model: string): Promise<void> {
@@ -645,8 +639,8 @@ async function handleRequest(
 
       // Cached results are free to serve; an uncached run costs an LLM loop —
       // cap those per client IP. 429 before the stream starts.
-      const cachedProbe = force ? undefined : await cache.match(cacheKey);
-      if (!cachedProbe && env.DISCOVER_LIMITER) {
+      const cached = force ? undefined : await cache.match(cacheKey);
+      if (!cached && env.DISCOVER_LIMITER) {
         const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
         const { success } = await env.DISCOVER_LIMITER.limit({ key: ip });
         if (!success) {
@@ -657,40 +651,34 @@ async function handleRequest(
       const producer = (async () => {
         const started = Date.now();
         try {
-          const cached = force ? undefined : await cache.match(cacheKey);
-          if (cached) {
-            const result = (await cached.json()) as { domain?: string; surfaces?: unknown[]; credentials?: Record<string, unknown>; usedLlm?: boolean; discoveredAt?: string };
-            await send("done", result);
-            track(env, ctx, request, "discovery_run", {
-              domain,
-              outcome: "cached",
-              duration_ms: Date.now() - started,
-              ...discoveryCounts(result),
-            });
-            // Backfill KV so a cache-served result still lands in durable storage.
-            ctx.waitUntil(persistDiscovery(env, result, OPENAI_MODEL));
-          } else {
-            const prior = await priorSurfaces(env, url.origin, domain);
-            const result = await discoverWithProgress(domain, (ev) => {
-              if (ev.kind === "progress") void send("progress", { message: ev.message });
-              else if (ev.kind === "credential") void send("credential", { id: ev.id, credential: ev.credential });
-              else if (ev.kind === "surface") void send("surface", ev.surface);
-            });
-            if (Array.isArray(result.surfaces)) preserveSlugs(result.surfaces as Surface[], prior);
-            await send("done", result);
-            track(env, ctx, request, "discovery_run", {
-              domain,
-              outcome: "done",
-              duration_ms: Date.now() - started,
-              ...discoveryCounts(result),
-            });
+          const result = cached
+            ? await cached.json() as Awaited<ReturnType<typeof discoverWithProgress>>
+            : await discoverWithProgress(domain, (ev) => {
+                if (ev.kind === "progress") void send("progress", { message: ev.message });
+                else if (ev.kind === "credential") void send("credential", { id: ev.id, credential: ev.credential });
+                else if (ev.kind === "surface") void send("surface", ev.surface);
+              });
+
+          // Both forced refresh and the JSON route's cache backfill can return
+          // nothing. Keep the last usable document and its original timestamp.
+          const prior = cached && result.surfaces?.length ? null : await discoveryDoc(env, url.origin, domain);
+          const keepPrior = !result.surfaces?.length && Boolean(prior?.surfaces?.length);
+          if (!cached && Array.isArray(result.surfaces)) preserveSlugs(result.surfaces as Surface[], prior?.surfaces ?? []);
+          await send("done", keepPrior ? prior : result);
+          track(env, ctx, request, "discovery_run", {
+            domain,
+            outcome: keepPrior ? "retained" : cached ? "cached" : "done",
+            duration_ms: Date.now() - started,
+            ...discoveryCounts(result),
+          });
+          if (keepPrior) return;
+          if (!cached) {
             const toCache = new Response(JSON.stringify(result), {
               headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "public, max-age=86400" },
             });
             ctx.waitUntil(cache.put(cacheKey, toCache));
-            // Persist durably, keyed by the normalized domain, for render-time reads.
-            ctx.waitUntil(persistDiscovery(env, result, OPENAI_MODEL));
           }
+          ctx.waitUntil(persistDiscovery(env, result, OPENAI_MODEL));
         } catch (err) {
           track(env, ctx, request, "discovery_error", {
             domain,

@@ -5,6 +5,7 @@ import { parse as parseDomain } from "tldts";
 import type { AuthStatus, StoredDiscovery, Surface } from "../../src/lib/discovery-schema.ts";
 import { canonicalDomain } from "../../src/lib/domain-aliases.ts";
 import { denylistEntry } from "../../src/lib/catalog-denylist.ts";
+import { additionalSurfaces, verifiedDiscovery } from "../../src/lib/verified-discovery.ts";
 import { isPlatformHost } from "../../src/lib/favicon.ts";
 
 export const ROOT = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
@@ -315,9 +316,17 @@ export function mergeCatalogs(existing: Catalog, incomingDomains: readonly Catal
   const changes: CatalogMergeResult["changes"] = [];
   const touched = new Set<string>();
 
-  for (const incoming of incomingDomains) {
-    const key = catalogDomainKey(incoming.domain);
+  for (const row of incomingDomains) {
+    const key = catalogDomainKey(row.domain);
     if (!key) continue;
+    // KV can predate the verified record, or come from an older Worker.
+    const verified = verifiedDiscovery(key);
+    const incoming = verified ? {
+      ...row,
+      summary: verified.summary,
+      description: row.description || verified.description,
+      surfaces: [...verified.surfaces.map(compactSurface), ...additionalSurfaces(verified, row.surfaces)],
+    } : row;
     touched.add(key);
     const prior = byCanonical.get(key);
     if (!prior) {
@@ -329,7 +338,10 @@ export function mergeCatalogs(existing: Catalog, incomingDomains: readonly Catal
 
     const priorTime = discoveredTime(prior);
     const incomingTime = discoveredTime(incoming);
-    if (incomingTime > priorTime) {
+    // Match the Worker: empty results are valid for new domains, but do not
+    // erase an existing inventory. Explicit rejections use the denylist.
+    const losesAll = prior.surfaces.length > 0 && incoming.surfaces.length === 0;
+    if (incomingTime > priorTime && !losesAll) {
       byCanonical.set(key, incoming);
       stats.updated++;
       changes.push({

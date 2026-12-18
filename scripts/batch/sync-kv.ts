@@ -90,7 +90,10 @@ function parseBulkJson(value: unknown): KvRow[] {
   if (value && typeof value === "object") {
     const record = value as Record<string, unknown>;
     if (Array.isArray(record.values)) return parseBulkJson(record.values);
-    return Object.entries(record).flatMap(([key, item]) => {
+    return Object.entries(record).flatMap(([key, entry]) => {
+      // Local Wrangler wraps each value, unlike the remote key → text map.
+      // Parsing the wrapper as a discovery silently loses its timestamp and surfaces.
+      const item = entry && typeof entry === "object" && "value" in entry ? entry.value : entry;
       if (item == null) return [];
       return [{ key, value: typeof item === "string" ? item : JSON.stringify(item) }];
     });

@@ -21,7 +21,7 @@ Use `--local` to read local Wrangler KV instead of production KV:
 bun scripts/batch/sync-kv.ts --local --dry-run
 ```
 
-The sync writes `domains/<canonical-domain>/integrations.json`. It unions by canonical domain, keeps the repo copy when KV has no row for that domain, and only replaces an existing file when the incoming row has a newer `discoveredAt`.
+The sync writes `domains/<canonical-domain>/integrations.json`. It unions by canonical domain, keeps the repo copy when KV has no row for that domain, and only replaces an existing file when the incoming row has a newer `discoveredAt`. An empty refresh cannot replace a populated row. The Worker and sync both restore verified surfaces and stable slugs from `src/lib/verified-discovery.ts` when a refresh misses them.
 
 Rejected domains never enter: the sync drops incoming rows for denylisted
 domains and junk hosting hosts (`*.vercel.app`, `*.run.app`, …), counts them in

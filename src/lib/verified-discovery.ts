@@ -1,0 +1,88 @@
+import featurebase from "../../curated/featurebase.json";
+import type { DiscoveryResult } from "./discovery-schema.ts";
+import type { Surface } from "./surface-view.ts";
+
+const rest = featurebase.interfaces.find((i) => i.format === "rest")!;
+const mcp = featurebase.interfaces.find((i) => i.format === "mcp")!;
+const restBasis = { via: "discovered", evidence: [rest.docs] } as const;
+const mcpBasis = { via: "discovered", evidence: [mcp.docs, featurebase.links.registry] } as const;
+
+// Only opt in interfaces with verified locators, stable page slugs and complete
+// credential bindings. The search catalog alone doesn't carry all three.
+const verified = new Map<string, DiscoveryResult>([
+  [featurebase.domain, {
+    version: 3,
+    domain: featurebase.domain,
+    description: featurebase.description,
+    summary: featurebase.summary,
+    credentials: {
+      featurebase_key: {
+        type: "api_key",
+        label: "Featurebase workspace API key",
+        setup: "Create a key in Settings → Developers → API. Send it in the Authorization header with the Bearer prefix.",
+      },
+      featurebase_oauth: {
+        type: "oauth2",
+        label: "Featurebase OAuth 2.0",
+        setup: "Add the server URL to your MCP client. Sign in to Featurebase, select your workspaces, and review the requested permissions before authorizing.",
+      },
+    },
+    surfaces: [
+      {
+        type: "http", name: rest.name, slug: "featurebase-rest-api", url: rest.endpoint, docs: rest.docs,
+        basis: restBasis,
+        auth: { status: "required", entries: [{
+          basis: restBasis,
+          use: [{ id: "featurebase_key", mechanics: { source: "http", in: "header", headerName: "Authorization", scheme: "Bearer" } }],
+        }] },
+      },
+      {
+        type: "mcp", name: mcp.name, slug: "featurebase-mcp-server", url: mcp.endpoint, docs: mcp.docs,
+        transports: [mcp.transport!],
+        basis: mcpBasis,
+        auth: { status: "required", entries: [{
+          basis: mcpBasis,
+          use: [{ id: "featurebase_oauth", mechanics: { source: "well-known" } }],
+        }] },
+      },
+    ],
+  }],
+]);
+
+export function verifiedDiscovery(domain: string) {
+  return verified.get(domain);
+}
+
+// Match the stable slug or endpoint, including incomplete discoveries that
+// have a name but no locator. Keep other products on the same domain.
+export function additionalSurfaces<T extends Pick<Surface, "type" | "slug" | "url" | "spec">>(
+  known: DiscoveryResult, surfaces: readonly T[],
+): T[] {
+  return surfaces.filter((candidate) => !known.surfaces.some((surface) => {
+    if (surface.slug === candidate.slug) return true;
+    if (surface.type !== candidate.type) return false;
+    if (!candidate.url && !candidate.spec) return true;
+    if (!("url" in surface) || !surface.url) return false;
+    const url = candidate.url?.replace(/\/$/, "");
+    if (surface.url === url) return true;
+    // A common guess for a root-hosted MCP server is to append /mcp.
+    return surface.type === "mcp" && url === `${surface.url}/mcp`;
+  }));
+}
+
+export function withVerifiedSurfaces<T extends {
+  surfaces?: readonly Surface[];
+  credentials?: Record<string, unknown>;
+  description?: string;
+  summary?: string;
+}>(domain: string, doc: T) {
+  const known = verifiedDiscovery(domain);
+  if (!known) return doc;
+  return {
+    ...doc,
+    summary: known.summary,
+    description: doc.description || known.description,
+    credentials: { ...doc.credentials, ...known.credentials },
+    surfaces: [...known.surfaces, ...additionalSurfaces(known, doc.surfaces ?? [])],
+  };
+}

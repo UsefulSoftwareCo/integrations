@@ -12,7 +12,8 @@ import Base from "~/layouts/Base.astro";
 import Breadcrumb from "~/components/Breadcrumb.astro";
 import Setup from "~/components/surface/Setup.tsx";
 import { isDenylisted } from "~/lib/catalog-denylist.ts";
-import { aliasesOf, canonicalDomain } from "~/lib/domain-aliases.ts";
+import { discoveryKvGet } from "../../../worker/discovery-doc.ts";
+import { canonicalDomain } from "~/lib/domain-aliases.ts";
 import { applyEndpointVerdicts } from "~/lib/endpoint-verdicts.ts";
 import { faviconFor, isJunkDomain } from "~/lib/favicon.ts";
 import { isSdkNotCli } from "~/lib/surface-classify.ts";
@@ -53,13 +54,7 @@ let creds: Record<string, Credential> = {};
 
 if (looksLikeDomain && !isJunkDomain(domain) && !isDenylisted(domain) && runtime) {
   // Live discovery (KV) wins; fall back to the baseline discovery document.
-  let raw = await runtime.env.DISCOVERY.get(domain);
-  if (!raw) {
-    for (const alias of aliasesOf(domain)) {
-      raw = await runtime.env.DISCOVERY.get(alias);
-      if (raw) break;
-    }
-  }
+  const raw = await discoveryKvGet(runtime.env, domain);
   if (raw) {
     const stored = JSON.parse(raw) as { result?: DiscoveryDoc };
     surface = find(stored.result);

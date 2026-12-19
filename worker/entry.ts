@@ -16,15 +16,13 @@ import resvgWasmModule from "@resvg/resvg-wasm/index_bg.wasm?module";
 import yogaWasmModule from "satori/yoga.wasm?module";
 import { apiContext, apiHandler } from "./api.ts";
 import { canonicalRedirect } from "./canonical.ts";
-import { discoveryDoc, discoveryKvGet } from "./discovery-doc.ts";
+import { correctSurfaces, discoveryDoc, discoveryKvGet } from "./discovery-doc.ts";
 import { apiJsonWithLiveIndex, domainsJsonWithLiveIndex, upsertLiveIndex } from "./live-index.ts";
 import { setChat, setWebBackend, discoverWithProgress, discoveryRefusal, preserveSlugs } from "./operations.ts";
 import { contextWeb, naiveWeb } from "../src/lib/contextdev.ts";
 import { isDenylisted } from "../src/lib/catalog-denylist.ts";
 import { DOMAIN_ALIASES, canonicalDomain } from "../src/lib/domain-aliases.ts";
-import { applyEndpointVerdicts } from "../src/lib/endpoint-verdicts.ts";
 import { isJunkDomain, logoHost, registrableDomain } from "../src/lib/favicon.ts";
-import { isSdkNotCli } from "../src/lib/surface-classify.ts";
 import { renderOgPng, type OgFonts, type OgImageData } from "../src/lib/og.tsx";
 import type { Surface } from "../src/lib/surface-view.ts";
 import type { Credential } from "../src/lib/surface-view.ts";
@@ -287,7 +285,7 @@ function correctStored(raw: string): string {
   try {
     const envelope = JSON.parse(raw) as { result?: { surfaces?: Surface[] } };
     if (envelope.result?.surfaces?.length) {
-      envelope.result.surfaces = applyEndpointVerdicts(envelope.result.surfaces.filter((s) => !isSdkNotCli(s)));
+      envelope.result = correctSurfaces({ ...envelope.result, surfaces: envelope.result.surfaces });
       return JSON.stringify(envelope);
     }
   } catch {

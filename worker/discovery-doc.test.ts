@@ -124,6 +124,27 @@ describe("discoveryDoc", () => {
     expect(doc?.surfaces?.[0]).toMatchObject({ slug: "kept", spec: "https://stored.example/spec.json" });
   });
 
+  test("leaves stored GraphQL surfaces alone when an empty endpoint accompanies an SDL URL", async () => {
+    const stored = [{ type: "graphql", slug: "kept", url: "", spec: "https://api.example.test/schema.graphql" }];
+    const doc = await discoveryDoc(
+      envWith({
+        kv: { "example.test": JSON.stringify(storedDoc("example.test", stored)) },
+        baseline: {
+          version: 3,
+          domain: "example.test",
+          surfaces: [
+            { type: "graphql", slug: "a", url: "https://a.example.test/graphql" },
+            { type: "graphql", slug: "b", url: "https://b.example.test/graphql" },
+          ],
+        },
+      }),
+      origin,
+      "example.test",
+    );
+
+    expect(doc?.surfaces).toEqual(stored);
+  });
+
   test("a self-hosted MCP surface with a declared URL variable survives baseline backfill", async () => {
     const variables = [{ name: "environment_address" }];
     const doc = await discoveryDoc(

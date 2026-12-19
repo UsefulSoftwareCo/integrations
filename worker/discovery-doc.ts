@@ -52,7 +52,7 @@ const locatorField = (type: string | undefined): "spec" | "url" | null =>
 // GraphQL's connectable locator is really the endpoint; treat a surface as
 // machine-reachable when either the endpoint or the SDL pointer is present.
 const hasLocator = (s: SurfaceLike): boolean =>
-  s.type === "graphql" ? !!(s.url ?? s.spec) : !!s[locatorField(s.type) ?? "url"];
+  s.type === "graphql" ? !!(s.url || s.spec) : !!s[locatorField(s.type) ?? "url"];
 
 /**
  * Live-discovered docs sometimes drop the machine locators the static catalog

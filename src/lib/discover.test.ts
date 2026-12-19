@@ -140,6 +140,47 @@ describe("discover llms.txt seed facts", () => {
   });
 });
 
+describe("detected MCP without a model-authored surface", () => {
+  const url = "https://example.com/mcp";
+  const finish: ChatFn = async () => ({
+    message: { role: "assistant", content: null },
+    toolCalls: [{ id: "done", name: "finish", arguments: { summary: "MCP server" } }],
+  });
+  const run = (auth?: string, extra?: Partial<DetectionResult>) =>
+    discover("example.com", { ...baseDetection(""), mcp: [{ url, source: "api-catalog", auth }], ...extra }, finish, web);
+  const domainOAuth = { auth: { oauth: { tokenEndpoint: "https://example.com/token" } } };
+
+  test("anonymous initialize establishes neither OAuth nor tool access", async () => {
+    for (const result of [await run("none"), await run("none", domainOAuth), await run("api_key")]) {
+      expect(result?.surfaces[0]?.auth).toEqual({ status: "unknown" });
+      expect(result?.credentials).toEqual({});
+    }
+  });
+
+  test("retains explicit OAuth and the domain fallback for missing endpoint evidence", async () => {
+    for (const result of [await run("oauth2"), await run(undefined, domainOAuth)]) {
+      expect(result?.surfaces[0]?.auth.status).toBe("required");
+      expect(result?.credentials.oauth?.type).toBe("oauth2");
+    }
+  });
+
+  test("an anonymous handshake leaves room for owner-declared access", async () => {
+    const source = "https://example.com/.well-known/integrations.json";
+    const basis = { via: "declared", source } as const;
+    const result = await run("none", {
+      integrationsJson: {
+        url: source,
+        result: { version: 3, surfaces: [
+          { type: "mcp", slug: "mcp", name: "MCP", url, basis, auth: { status: "none", basis } },
+        ] },
+      },
+    });
+    expect(result?.surfaces).toHaveLength(1);
+    expect(result?.surfaces[0]?.auth).toEqual({ status: "none", basis });
+    expect(result?.credentials).toEqual({});
+  });
+});
+
 describe("discover MCP onboarding overrides", () => {
   test("rewrites Slack no-DCR MCP setup to manual registration with the manifest deep link", async () => {
     const result = await discoverMcp(mcpDetection({ authorizationServerMetadataFetched: true, dcr: false, cimd: false }));

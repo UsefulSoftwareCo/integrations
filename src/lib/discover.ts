@@ -920,8 +920,10 @@ function merge(r: DiscoveryResult, detect: DetectionResult, emit?: Emit): Discov
       emit?.({ kind: "surface", surface: existing });
       continue;
     }
+    // "none" describes initialize only. It neither requires OAuth nor rules
+    // out tool-level auth. Use domain OAuth only when the endpoint is silent.
     const auth: AuthStatus =
-      hasDetOauth || mcp.auth
+      mcp.auth === "oauth2" || (mcp.auth === undefined && hasDetOauth)
         ? { status: "required", entries: [{ use: [{ id: ensureOauthCred(), mechanics: { source: "well-known" } }], basis: { via: "detected", signal: "oauth-protected-resource", verifiedAt } }] }
         : { status: "unknown" };
     const s: Surface = { slug: assignSlug("MCP server", r.surfaces), name: "MCP server", type: "mcp", url: mcp.url, basis: { via: "detected", signal: "mcp:initialize", verifiedAt }, auth, notes: mcp.dcr || mcp.cimd ? "Self-onboarding (DCR/CIMD)" : undefined };

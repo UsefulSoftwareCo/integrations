@@ -782,7 +782,7 @@ function markDeclaredSurface(surface: Surface, source: string): Surface {
 function surfaceLocators(s: Surface): string[] {
   const keys: string[] = [];
   const add = (value: string | undefined) => {
-    if (value) keys.push(`${s.type}|${value.toLowerCase()}`);
+    if (value) keys.push(`${s.type}|${value.toLowerCase().replace(/\/+$/, "")}`);
   };
   add(s.spec);
   if (!s.spec) add(s.url);
@@ -905,7 +905,7 @@ function merge(r: DiscoveryResult, detect: DetectionResult, emit?: Emit): Discov
     const ids = new Set<string>();
     for (const s of r.surfaces) if (s !== surface) for (const id of authIds(s)) ids.add(id);
     for (const s of detect.integrationsJson?.result?.surfaces ?? []) {
-      const isThisSurface = surface && s.type === surface.type && "url" in s && s.url === surface.url;
+      const isThisSurface = surface && s.type === surface.type && "url" in s && s.url?.replace(/\/+$/, "") === surface.url?.replace(/\/+$/, "");
       if (!isThisSurface) for (const id of authIds(s as Surface)) ids.add(id);
     }
     return ids;

@@ -317,6 +317,13 @@ describe("mergeDeclared", () => {
     expect(r.surfaces[0].spec).toBe("https://acme.example/specs/frontend.yml");
   });
 
+  test("a trailing slash does not make a second surface", () => {
+    const mcp = { type: "mcp", slug: "mcp", auth: { status: "unknown" } };
+    const r = resultWith([{ ...mcp, name: "MCP server", url: "https://acme.example/mcp", basis: { via: "discovered", evidence: [] } }]);
+    mergeDeclared(r, detectionWith([{ ...mcp, name: "Owner MCP", url: "https://acme.example/mcp/", basis: declaredBasis }]));
+    expect(r.surfaces).toHaveLength(1);
+  });
+
   test("still appends genuinely new declared surfaces", () => {
     const r = resultWith([
       {

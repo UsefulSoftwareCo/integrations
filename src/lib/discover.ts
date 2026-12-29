@@ -126,7 +126,7 @@ export interface ParsedToolCall {
 export type ChatFn = (
   messages: unknown[],
   tools: unknown[],
-) => Promise<{ message: unknown; toolCalls: ParsedToolCall[] }>;
+) => Promise<{ message: unknown; toolCalls: ParsedToolCall[]; usage?: { inputTokens: number; cachedTokens: number; outputTokens: number } }>;
 
 // ── injected web backend (context.dev, or a naive fallback) ───────────────────
 

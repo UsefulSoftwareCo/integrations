@@ -46,6 +46,12 @@ describe("openAiChat", () => {
     expect((await failure(chatWith(() => Response.json({})).chat([], []))).detail).toBe("openai 200 no message in the reply");
   });
 
+  test("passes on what a call used, and only when it is complete", async () => {
+    const usage = async (value: unknown) => (await chatWith(() => Response.json({ ...reply, usage: value })).chat([], [])).usage;
+    expect(await usage({ prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 4 } })).toEqual({ inputTokens: 10, outputTokens: 2, cachedTokens: 4 });
+    expect(await usage({})).toBeUndefined();
+  });
+
   test("leaves out tool options when there are no tools", async () => {
     const { bodies, chat } = chatWith(() => Response.json(reply));
     await chat([], []);

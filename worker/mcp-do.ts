@@ -6,13 +6,29 @@
  * requests, so the session is lost between calls. A Durable Object is a single
  * persistent instance — routing all /mcp traffic to one DO keeps the session
  * map alive across requests, which is how MCP-over-HTTP works on Cloudflare.
+ *
+ * A second instance keeps the mapping budget's ledger. Only the Worker can ask
+ * for it: the public route forwards nothing but its own host's /mcp.
  */
+import { applyToLedger, isLedgerRequest, type LedgerStorage } from "./mapping-budget.ts";
 import { mcpHandler } from "./registry.ts";
 
 export class McpDurableObject {
-  constructor(_state: unknown, _env: unknown) {}
+  readonly #storage: LedgerStorage;
+  #lastEntry: Promise<unknown> = Promise.resolve();
 
-  fetch(request: Request): Promise<Response> {
+  constructor(state: { storage: LedgerStorage }, _env: unknown) {
+    this.#storage = state.storage;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    if (isLedgerRequest(request)) {
+      const body = await request.json();
+      // One entry at a time: each is a read followed by a write.
+      const entry = this.#lastEntry.catch(() => {}).then(() => applyToLedger(this.#storage, body));
+      this.#lastEntry = entry;
+      return Response.json(await entry);
+    }
     return mcpHandler(request);
   }
 }

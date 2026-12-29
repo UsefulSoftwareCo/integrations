@@ -64,6 +64,8 @@ export interface Env {
   /** context.dev API key (secret). When set, the discover agent reads docs via
    * context.dev's JS-rendered Markdown scrape + web search; else a naive fetch. */
   CONTEXT_DEV_API_KEY?: string;
+  /** The most mapping may cost per day, in US dollars (worker/mapping-budget.ts). */
+  MAPPING_DAILY_USD?: string;
   /** OpenAI API key (secret). Powers the discover extraction model. */
   OPENAI_API_KEY?: string;
   /** context.dev Logo Link public client id (brandLL_…) for the /logo proxy.

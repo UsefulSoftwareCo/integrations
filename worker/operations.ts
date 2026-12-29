@@ -18,6 +18,7 @@ import { denylistEntry } from "../src/lib/catalog-denylist.ts";
 import { isPlatformHost, registrableDomain } from "../src/lib/favicon.ts";
 import { isPublicIp, resolveHost, type Resolve } from "../src/lib/public-fetch.ts";
 import type { DiscoveryRun } from "./discovery-health.ts";
+import { costUsd, RUN_LIMIT_USD, type Reserve } from "./mapping-budget.ts";
 
 export const DetectParams = Schema.Struct({ domain: Schema.String });
 
@@ -92,6 +93,19 @@ let chatFn: ChatFn | null = null;
 export const setChat = (fn: ChatFn | null): void => {
   chatFn = fn;
 };
+
+/** What the Worker lets mapping cost. Null in Bun/tests: no limit. */
+let reserve: Reserve | null = null;
+export const setBudget = (fn: Reserve | null): void => {
+  reserve = fn;
+};
+
+/** Today's budget is used up. Not a fault, so it doesn't count as a failed run. */
+export class MappingLimitReached extends Error {
+  constructor() {
+    super("Mapping has reached today's limit. Please try again tomorrow.");
+  }
+}
 
 /** The injected web backend (context.dev when a key is wired, else naive fetch).
  * Set by the Worker per isolate. */
@@ -246,6 +260,26 @@ const packRefusal = (domain: string, message: string) =>
     }),
   );
 
+/** Run the agent on a reserved share of today's budget, and account for what its
+ * model calls really cost, also when it fails. */
+async function withinBudget<T>(chat: ChatFn, run: (chat: ChatFn) => Promise<T>): Promise<T> {
+  if (!reserve) return run(chat);
+  const reservation = await reserve();
+  if (!reservation) throw new MappingLimitReached();
+  let spent = 0;
+  try {
+    return await run(async (...input) => {
+      if (spent >= RUN_LIMIT_USD) throw new DiscoveryFailure("model", `the run cost more than $${RUN_LIMIT_USD}`);
+      const turn = await chat(...input);
+      spent += costUsd(turn.usage);
+      return turn;
+    });
+  } finally {
+    // An unsettled reservation only makes today's limit stricter.
+    await reservation.settle(spent).catch((error) => console.error(`mapping budget not settled: ${error instanceof Error ? error.message : String(error)}`));
+  }
+}
+
 /** Detection, then the agent. A run that fails throws a DiscoveryFailure: a
  * failure packed as an empty result is indistinguishable from "this service has
  * no integrations", and gets stored and served as one. */
@@ -260,10 +294,11 @@ async function mapDomain(domain: string, emit?: (event: DiscoverEvent) => void):
     // No model wired at all (the MCP Durable Object, scripts, tests): detection
     // only, which `usedLlm: false` says. The Worker always wires one.
     if (!chatFn) return packDiscovery(d.domain, d, null, false);
-    const disc = await discover(d.domain, d, chatFn, webBackend ?? naiveWeb(), emit);
+    const disc = await withinBudget(chatFn, (chat) => discover(d.domain, d, chat, webBackend ?? naiveWeb(), emit));
     await reportRun?.({ ok: true });
     return packDiscovery(d.domain, d, disc, true);
   } catch (error) {
+    if (error instanceof MappingLimitReached) throw error;
     const failure =
       error instanceof DiscoveryFailure
         ? { source: error.source, detail: error.detail, permanent: error.permanent }
@@ -278,7 +313,7 @@ async function mapDomain(domain: string, emit?: (event: DiscoverEvent) => void):
 export const runDiscover = (domain: string): Effect.Effect<typeof DiscoverResult.Type, typeof DiscoveryUnavailable.Type> =>
   Effect.tryPromise({
     try: () => mapDomain(domain),
-    catch: () => ({ error: DISCOVERY_UNAVAILABLE_MESSAGE }),
+    catch: (error) => ({ error: error instanceof MappingLimitReached ? error.message : DISCOVERY_UNAVAILABLE_MESSAGE }),
   });
 
 /** Same pipeline as runDiscover, but emits events as it goes — status `progress`

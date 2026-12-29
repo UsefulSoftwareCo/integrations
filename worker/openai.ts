@@ -4,6 +4,7 @@ interface ChatCompletion {
   choices?: Array<{
     message?: { role: string; content?: string | null; tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> };
   }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
   error?: { code?: string | null; type?: string | null };
 }
 
@@ -58,6 +59,10 @@ export function openAiChat(
     const reply = await turn(JSON.stringify({ model, messages, ...toolOptions }));
     const message = reply.choices![0]!.message!;
     const toolCalls = (message.tool_calls ?? []).map((tc) => ({ id: tc.id, name: tc.function.name, arguments: parseArgs(tc.function.arguments) }));
-    return { message, toolCalls };
+    const { prompt_tokens: inputTokens, completion_tokens: outputTokens, prompt_tokens_details: details } = reply.usage ?? {};
+    // Left out when incomplete: the budget charges for unknown usage.
+    const usage =
+      inputTokens === undefined || outputTokens === undefined ? undefined : { inputTokens, outputTokens, cachedTokens: details?.cached_tokens ?? 0 };
+    return { message, toolCalls, ...(usage && { usage }) };
   };
 }

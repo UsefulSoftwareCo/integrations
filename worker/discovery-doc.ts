@@ -1,4 +1,5 @@
 import { verifiedDiscovery, withVerifiedSurfaces } from "../src/lib/verified-discovery.ts";
+import type { DetectionResult } from "../src/lib/detect.ts";
 import type { Env } from "./env.ts";
 import type { DiscoverData } from "../src/lib/surface-sections.ts";
 import { isDenylisted } from "../src/lib/catalog-denylist.ts";
@@ -36,13 +37,36 @@ type DiscoveryDocWithSurfaces = DiscoverData & { surfaces: NonNullable<DiscoverD
 const hasSurfaceArray = (doc: DiscoverData | undefined): doc is DiscoveryDocWithSurfaces =>
   Array.isArray(doc?.surfaces);
 
-/** The two corrections every consumer of a discovery document must see: drop
- *  client SDKs mis-typed as `cli`, and apply the MCP probe verdicts (dead
- *  endpoints dropped, unverified `none` claims downgraded). */
-const correctSurfaces = (doc: DiscoveryDocWithSurfaces): DiscoveryDocWithSurfaces => ({
-  ...doc,
-  surfaces: applyEndpointVerdicts(doc.surfaces.filter((s) => !isSdkNotCli(s))),
-});
+/** Correct old deterministic fallback bindings without re-running discovery.
+ * A successful initialize does not establish access to individual tools.
+ * Retain explicit bindings and any credential another surface still uses. */
+export function correctSurfaces(doc: DiscoveryDocWithSurfaces): DiscoveryDocWithSurfaces {
+  const surfaces = applyEndpointVerdicts(doc.surfaces.filter((s) => !isSdkNotCli(s)));
+  const detect = doc.detect as Partial<DetectionResult> | undefined;
+  if (!Array.isArray(detect?.mcp)) return { ...doc, surfaces };
+
+  const anonymous = new Set(detect.mcp.filter((m) => m?.auth === "none" && m.url).map((m) => m.url));
+  let repairedOAuth = false;
+  for (const [i, s] of surfaces.entries()) {
+    if (s.type !== "mcp" || !s.url || !anonymous.has(s.url) || s.auth?.status !== "required") continue;
+    if (s.basis?.via !== "detected" || s.basis.signal !== "mcp:initialize") continue;
+    if (s.auth.entries?.length !== 1) continue;
+    const [entry] = s.auth.entries;
+    if (entry?.basis?.via !== "detected" || entry.basis.signal !== "oauth-protected-resource") continue;
+    if (entry.use?.length !== 1 || entry.use[0]?.mechanics?.source !== "well-known") continue;
+    surfaces[i] = { ...s, auth: { status: "unknown" } };
+    if (entry.use[0].id === "oauth") repairedOAuth = true;
+  }
+
+  const oauth = doc.credentials?.oauth;
+  if (repairedOAuth && oauth?.type === "oauth2" && oauth.label === "OAuth 2.0" &&
+      oauth.setup === "## OAuth 2.0\nAuthorize/token endpoints are published in the service's well-known metadata." &&
+      !surfaces.some((s) => s.auth?.status === "required" && s.auth.entries?.some((e) => e.use?.some((u) => u.id === "oauth")))) {
+    const { oauth: _unused, ...credentials } = doc.credentials ?? {};
+    return { ...doc, surfaces, credentials };
+  }
+  return { ...doc, surfaces };
+}
 
 type SurfaceLike = {
   type?: string;

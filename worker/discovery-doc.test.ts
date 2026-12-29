@@ -151,6 +151,33 @@ describe("discoveryDoc trust corrections", () => {
   const authOf = (doc: { surfaces?: readonly { auth?: unknown }[] } | null) => doc?.surfaces?.[0]?.auth;
   const slugsOf = (doc: { surfaces?: readonly { slug?: string }[] } | null) => doc?.surfaces?.map((s) => s.slug);
 
+  test("corrects a stored synthetic OAuth binding only for the matching anonymous endpoint", async () => {
+    const url = "https://example.test/mcp";
+    const basis = { via: "detected", signal: "mcp:initialize" } as const;
+    const entry = {
+      use: [{ id: "oauth", mechanics: { source: "well-known" } }],
+      basis: { via: "detected", signal: "oauth-protected-resource" },
+    } as const;
+    const server = { type: "mcp", url, slug: "mcp", name: "MCP server", basis, auth: { status: "required", entries: [entry] } } as const;
+    const other = { ...server, slug: "other", url: "https://other.example.test/mcp" };
+    const credentials = { oauth: {
+      type: "oauth2", label: "OAuth 2.0",
+      setup: "## OAuth 2.0\nAuthorize/token endpoints are published in the service's well-known metadata.",
+    } } as const;
+    const detect = { mcp: [{ url, auth: "none" }, { url: other.url, auth: "oauth2" }] };
+    const result = { detect, credentials, surfaces: [server] };
+    const kv = { "example.test": JSON.stringify({ result }) };
+    const doc = await discoveryDoc(envWith({ kv }), origin, "example.test");
+    expect(authOf(doc)).toEqual({ status: "unknown" });
+    expect(doc?.credentials).toEqual({});
+
+    const declared = { ...server, auth: { status: "required", entries: [{ ...entry, basis: { via: "declared", source: url } }] } } as const;
+    const baseline = { ...result, surfaces: [server, other, declared] };
+    const shared = await discoveryDoc(envWith({ baseline }), origin, "example.test");
+    expect(shared?.surfaces).toEqual([{ ...server, auth: { status: "unknown" } }, other, declared]);
+    expect(shared?.credentials).toEqual(credentials);
+  });
+
   test("a denylisted domain has no document, whatever KV holds", async () => {
     const denied = denylistEntries()[0];
     expect(denied).toBeDefined();

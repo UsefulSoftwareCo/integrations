@@ -14,6 +14,7 @@
  * the prerendered pages link to them, and the worker's slug-continuity pass
  * treats them as priors so live discovery keeps the same URLs.
  */
+import { withVerifiedSurfaces } from "./verified-discovery.ts";
 import type { Integration } from "./types.ts";
 import { DISCOVERY_VERSION } from "./discovery-schema.ts";
 import type { Surface as SurfaceView } from "./surface-view.ts";
@@ -98,7 +99,8 @@ export function catalogDiscovery(domain: string, records: Integration[]) {
   }
   // The probe verdicts decide what the baseline may publish too: a registry
   // record pointing at a dead MCP endpoint is not a surface.
-  return { version: DISCOVERY_VERSION, domain, summary: "", credentials: {}, surfaces: applyEndpointVerdicts(surfaces) };
+  const doc = withVerifiedSurfaces(domain, { summary: "", credentials: {}, surfaces });
+  return { version: DISCOVERY_VERSION, domain, ...doc, surfaces: applyEndpointVerdicts(doc.surfaces ?? []) };
 }
 
 /** Records grouped the same way the baseline `/disc/{domain}.json` files are

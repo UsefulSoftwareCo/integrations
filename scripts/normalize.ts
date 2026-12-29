@@ -585,6 +585,7 @@ export function buildDiscoveredEntries(
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface CuratedInterface {
+  transport?: string;
   format?: string;
   name?: string;
   endpoint?: string;
@@ -698,6 +699,7 @@ export function buildCuratedEntries(entries: CuratedRecord[]): Integration[] {
       if (kind === "mcp") {
         rec.mcp = {
           remoteUrl: iface.endpoint,
+          ...(iface.transport ? { transport: iface.transport } : {}),
           ...(iface.auth ? { authTypes: [iface.auth] } : {}),
           ...(iface.authHeader ? { authHeader: iface.authHeader } : {}),
           ...(iface.note ? { authNote: iface.note } : {}),

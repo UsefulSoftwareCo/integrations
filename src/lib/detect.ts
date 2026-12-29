@@ -12,6 +12,7 @@
  * endpoint), Bun (normalize batch ingestion), and tests.
  */
 
+import { publicFetch } from "./public-fetch.ts";
 import { sniffOpenApiHead } from "./spec-validate.ts";
 import { Schema } from "effect";
 import {
@@ -335,7 +336,7 @@ async function checkApiOAuth(fetchImpl: FetchLike, domain: string) {
  * capability (auth type, DCR, CIMD). Used to cover MCP servers the LLM
  * discovers at a host detect's domain-scoped probes never reach (e.g.
  * mcp.api.gusto.com/anthropic). Returns {} on any failure. */
-export function probeMcpOnboarding(mcpUrl: string, fetchImpl: FetchLike = fetch): Promise<Partial<McpDetection>> {
+export function probeMcpOnboarding(mcpUrl: string, fetchImpl: FetchLike = publicFetch): Promise<Partial<McpDetection>> {
   return detectMcpOnboarding(fetchImpl, mcpUrl).catch(() => ({}));
 }
 
@@ -381,7 +382,7 @@ async function discoverMcpEndpoint(fetchImpl: FetchLike, domain: string): Promis
 
 // ── orchestration ────────────────────────────────────────────────────────────
 
-export async function detect(domain: string, fetchImpl: FetchLike = fetch): Promise<DetectionResult> {
+export async function detect(domain: string, fetchImpl: FetchLike = publicFetch): Promise<DetectionResult> {
   const errors: string[] = [];
   const discoverMcpEndpointResult = discoverMcpEndpoint(fetchImpl, domain); // start concurrently
   const [integrationsJson, apiCatalog, serverCard, agentCard, agentSkills, llmsTxt, apiSchema, apiOAuth] = await Promise.all([

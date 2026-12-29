@@ -35,6 +35,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AddressRefused, pinnedPublicFetch } from "../src/lib/public-fetch.ts";
 import { readDomainCatalogTree } from "./batch/discovered-catalog.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -95,7 +96,7 @@ const verdictFor = async (url: string): Promise<EndpointVerdict> => {
   const response = await (async () => {
     // oxlint-disable-next-line executor/no-try-catch-or-throw -- boundary: fetch reports transport failure by rejecting
     try {
-      return await fetch(url, {
+      return await pinnedPublicFetch(url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -112,9 +113,10 @@ const verdictFor = async (url: string): Promise<EndpointVerdict> => {
 
   if (response instanceof Error) {
     const message = response.message.toLowerCase();
-    // A host that does not resolve, or refuses the connection outright, is a
-    // positive denial. A timeout is not.
+    // A host that does not resolve, is not a public address, or refuses the
+    // connection outright, is a positive denial. A timeout is not.
     const denied =
+      response instanceof AddressRefused ||
       message.includes("dns") ||
       message.includes("getaddrinfo") ||
       message.includes("enotfound") ||

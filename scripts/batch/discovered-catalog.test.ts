@@ -62,6 +62,14 @@ describe("mergeCatalogs", () => {
     expect(merged.catalog.domains.find((row) => row.domain === "existing-only.com")).toBeDefined();
   });
 
+  test("a newer empty refresh does not erase a populated catalog record", () => {
+    const prior = domain("example.com", "2026-07-01T00:00:00Z");
+    const empty = { ...prior, discoveredAt: "2026-08-01T00:00:00Z", surfaces: [] };
+    const merged = mergeCatalogs({ domains: [prior] }, [empty]);
+    expect(merged.catalog.domains).toEqual([prior]);
+    expect(merged.stats).toEqual({ new: 0, updated: 0, unchanged: 1 });
+  });
+
   test("merges aliases by canonical domain with newest row winning", () => {
     const existing: Catalog = { domains: [domain("zoom.us", "2026-07-01T00:00:00.000Z", "alias")] };
     const incoming = [domain("zoom.com", "2026-07-02T00:00:00.000Z", "canonical")];

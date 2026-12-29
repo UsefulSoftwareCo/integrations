@@ -39,6 +39,14 @@ test("a reservation holds its full amount until the run settles", async () => {
   expect(await reserve()).toBeNull();
 });
 
+test("runs that start together share the same room, whatever the setting says", async () => {
+  for (const [setting, room] of [["2", 2], ["Infinity", 6], ["lots", 6], ["0", 0]] as const) {
+    const reserve = dailyBudget(envWith(setting));
+    const granted = (await Promise.all(Array.from({ length: 12 }, reserve))).filter(Boolean);
+    expect([setting, granted.length]).toEqual([setting, room]);
+  }
+});
+
 test("room returns once runs cost less than they reserved, and on the next day", async () => {
   const s = storage();
   const reserve = { reserve: 1, limit: 2 };

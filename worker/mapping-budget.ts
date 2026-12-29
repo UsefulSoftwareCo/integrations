@@ -49,8 +49,7 @@ interface Ledger {
 type LedgerRequest = { reserve: number; limit: number } | { settle: number; reserved: number; day: string };
 export type LedgerReply = Ledger & { ok: boolean };
 
-/** The ledger's side, inside the Durable Object: nothing else runs between its
- *  read and its write. */
+/** The ledger's side, inside the Durable Object, which calls it one at a time. */
 export async function applyToLedger(storage: LedgerStorage, request: LedgerRequest, today = new Date().toISOString().slice(0, 10)): Promise<LedgerReply> {
   const stored = await storage.get<Ledger>("ledger");
   const ledger: Ledger = stored?.day === today ? stored : { day: today, usd: 0 };
@@ -70,7 +69,8 @@ const LEDGER_URL = "https://mapping-budget/ledger";
 export const isLedgerRequest = (request: Request): boolean => new URL(request.url).hostname === "mapping-budget";
 
 export function dailyBudget(env: Pick<Env, "MCP" | "MAPPING_DAILY_USD">): Reserve {
-  const limit = Number(env.MAPPING_DAILY_USD ?? DEFAULT_DAILY_USD);
+  const configured = Number(env.MAPPING_DAILY_USD ?? DEFAULT_DAILY_USD);
+  const limit = Number.isFinite(configured) ? configured : DEFAULT_DAILY_USD;
   const ask = async (body: LedgerRequest): Promise<LedgerReply> => {
     const ledger = env.MCP.get(env.MCP.idFromName("mapping-budget"));
     const res = await ledger.fetch(new Request(LEDGER_URL, { method: "POST", body: JSON.stringify(body) }));

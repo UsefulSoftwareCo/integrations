@@ -15,13 +15,20 @@ import { mcpHandler } from "./registry.ts";
 
 export class McpDurableObject {
   readonly #storage: LedgerStorage;
+  #lastEntry: Promise<unknown> = Promise.resolve();
 
   constructor(state: { storage: LedgerStorage }, _env: unknown) {
     this.#storage = state.storage;
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (isLedgerRequest(request)) return Response.json(await applyToLedger(this.#storage, await request.json()));
+    if (isLedgerRequest(request)) {
+      const body = await request.json();
+      // One entry at a time: each is a read followed by a write.
+      const entry = this.#lastEntry.catch(() => {}).then(() => applyToLedger(this.#storage, body));
+      this.#lastEntry = entry;
+      return Response.json(await entry);
+    }
     return mcpHandler(request);
   }
 }

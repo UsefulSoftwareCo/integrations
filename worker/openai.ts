@@ -59,11 +59,10 @@ export function openAiChat(
     const reply = await turn(JSON.stringify({ model, messages, ...toolOptions }));
     const message = reply.choices![0]!.message!;
     const toolCalls = (message.tool_calls ?? []).map((tc) => ({ id: tc.id, name: tc.function.name, arguments: parseArgs(tc.function.arguments) }));
-    const usage = reply.usage && {
-      inputTokens: reply.usage.prompt_tokens ?? 0,
-      cachedTokens: reply.usage.prompt_tokens_details?.cached_tokens ?? 0,
-      outputTokens: reply.usage.completion_tokens ?? 0,
-    };
+    const { prompt_tokens: inputTokens, completion_tokens: outputTokens, prompt_tokens_details: details } = reply.usage ?? {};
+    // Left out when incomplete: the budget charges for unknown usage.
+    const usage =
+      inputTokens === undefined || outputTokens === undefined ? undefined : { inputTokens, outputTokens, cachedTokens: details?.cached_tokens ?? 0 };
     return { message, toolCalls, ...(usage && { usage }) };
   };
 }

@@ -24,12 +24,15 @@ import {
   discoverWithProgress,
   discoveryRefusal,
   invalidDomain,
+  MappingLimitReached,
   preserveSlugs,
+  setBudget,
   setChat,
   setRunReporter,
   setWebBackend,
 } from "./operations.ts";
 import { discoveryHealth, recordRun } from "./discovery-health.ts";
+import { dailyBudget } from "./mapping-budget.ts";
 import { openAiChat } from "./openai.ts";
 import { contextWeb, naiveWeb } from "../src/lib/contextdev.ts";
 import { isDenylisted } from "../src/lib/catalog-denylist.ts";
@@ -52,7 +55,8 @@ const API_JSON_CACHE_VERSION = "1";
 // alongside function tools here, so we don't set it.)
 const OPENAI_MODEL = "gpt-5.4";
 
-// Spend cap: OpenAI spend is bounded by the usage limit on the OpenAI project/key.
+// Spend cap: worker/mapping-budget.ts bounds a day, and the usage limit on the
+// OpenAI project bounds a month. Change the prices there with the model here.
 // To route through Cloudflare AI Gateway instead, point this at the gateway's
 // OpenAI endpoint (needs "Authenticated Gateway" off, or a cf-aig-authorization token):
 //   `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openai/chat/completions`
@@ -63,6 +67,7 @@ const ogRuntime = { yoga: yogaWasmModule, resvg: resvgWasmModule };
  * stable per isolate, so setting these each request is idempotent. */
 function wireAi(env: Env): void {
   setRunReporter((run) => recordRun(env, run));
+  setBudget(dailyBudget(env));
   setWebBackend(env.CONTEXT_DEV_API_KEY ? contextWeb(env.CONTEXT_DEV_API_KEY) : naiveWeb());
   setChat(
     env.OPENAI_API_KEY
@@ -676,10 +681,10 @@ async function handleRequest(
           track(env, ctx, request, "discovery_error", {
             domain,
             message: truncate(err instanceof Error ? err.message : String(err), 200),
-            source: err instanceof DiscoveryFailure ? err.source : "internal",
+            source: err instanceof DiscoveryFailure ? err.source : err instanceof MappingLimitReached ? "limit" : "internal",
             duration_ms: Date.now() - started,
           });
-          await send("error", { message: DISCOVERY_UNAVAILABLE_MESSAGE });
+          await send("error", { message: err instanceof MappingLimitReached ? err.message : DISCOVERY_UNAVAILABLE_MESSAGE });
         } finally {
           await writer.close().catch(() => {});
         }

@@ -12,11 +12,9 @@ import Base from "~/layouts/Base.astro";
 import Breadcrumb from "~/components/Breadcrumb.astro";
 import Setup from "~/components/surface/Setup.tsx";
 import { isDenylisted } from "~/lib/catalog-denylist.ts";
-import { discoveryKvGet } from "../../../worker/discovery-doc.ts";
+import { discoveryKvGet, pageDiscovery } from "../../../worker/discovery-doc.ts";
 import { canonicalDomain } from "~/lib/domain-aliases.ts";
-import { applyEndpointVerdicts } from "~/lib/endpoint-verdicts.ts";
 import { faviconFor, isJunkDomain } from "~/lib/favicon.ts";
-import { isSdkNotCli } from "~/lib/surface-classify.ts";
 import {
   SURFACE_TYPE_LABEL,
   cliLoginFor,
@@ -25,9 +23,9 @@ import {
   mechanicsSubline,
   type Basis,
   type Credential,
-  type DiscoveryDoc,
   type Surface,
 } from "~/lib/surface-view.ts";
+import type { DiscoverData } from "~/lib/surface-sections.ts";
 import "~/styles/discovery.css";
 
 export const prerender = false;
@@ -40,15 +38,8 @@ const slug = decodeURIComponent(Astro.params.surface ?? "");
 // plain 404 (Astro renders 404.astro for rewrites to a missing route).
 const looksLikeDomain = domain.includes(".");
 
-// Slugs are server-assigned identity (v3) — match directly. A client SDK/library
-// mis-typed as `cli` is not a surface, so its slug resolves to nothing → 404.
-// The same corrections the worker applies to a discovery document, so this
-// page cannot publish a surface the API and the domain page have dropped: a
-// client SDK mis-typed as `cli` is not a surface, a dead MCP endpoint is not
-// published, and an unverified public claim is downgraded to `unknown`.
-const find = (doc?: DiscoveryDoc | null) =>
-  applyEndpointVerdicts((doc?.surfaces ?? []).filter((s) => !isSdkNotCli(s))).find((s) => s.slug === slug);
-
+// Correct the entire document before selecting a slug. An OAuth credential
+// can still be in use by a different surface on the same domain.
 let surface: Surface | undefined;
 let creds: Record<string, Credential> = {};
 
@@ -56,18 +47,19 @@ if (looksLikeDomain && !isJunkDomain(domain) && !isDenylisted(domain) && runtime
   // Live discovery (KV) wins; fall back to the baseline discovery document.
   const raw = await discoveryKvGet(runtime.env, domain);
   if (raw) {
-    const stored = JSON.parse(raw) as { result?: DiscoveryDoc };
-    surface = find(stored.result);
-    creds = stored.result?.credentials ?? {};
+    const stored = JSON.parse(raw) as { result?: DiscoverData };
+    const doc = pageDiscovery(stored.result);
+    surface = doc?.surfaces.find((s) => s.slug === slug);
+    creds = doc?.credentials ?? {};
   }
   if (!surface) {
     const base = await runtime.env.ASSETS.fetch(
       new URL(`/disc/${encodeURIComponent(domain)}.json`, Astro.url.origin).href,
     );
     if (base.ok) {
-      const baseline = (await base.json()) as DiscoveryDoc;
-      surface = find(baseline);
-      if (surface && Object.keys(creds).length === 0) creds = baseline.credentials ?? {};
+      const baseline = pageDiscovery((await base.json()) as DiscoverData);
+      surface = baseline?.surfaces.find((s) => s.slug === slug);
+      if (surface && Object.keys(creds).length === 0) creds = baseline?.credentials ?? {};
     }
   }
 }

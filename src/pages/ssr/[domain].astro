@@ -9,9 +9,8 @@
 // component renders both, so nothing can drift.
 import DomainPage from "~/components/DomainPage.astro";
 import { isDenylisted } from "~/lib/catalog-denylist.ts";
-import { discoveryKvGet } from "../../../worker/discovery-doc.ts";
+import { discoveryKvGet, pageDiscovery } from "../../../worker/discovery-doc.ts";
 import { canonicalDomain } from "~/lib/domain-aliases.ts";
-import { applyEndpointVerdicts } from "~/lib/endpoint-verdicts.ts";
 import type { DiscoverData } from "~/lib/surface-sections.ts";
 
 export const prerender = false;
@@ -28,8 +27,9 @@ const raw = runtime ? await discoveryKvGet(runtime.env, domain) : null;
 // Parsed KV JSON — the envelope is StoredDiscovery, but old rows predate strict
 // typing, so read it as the loose render shape and let the island stay lenient.
 const stored = raw ? (JSON.parse(raw) as { result?: DiscoverData; discoveredAt?: string }) : null;
-let initialData: DiscoverData | null = stored?.result?.surfaces
-  ? { ...stored.result, discoveredAt: stored.result.discoveredAt ?? stored.discoveredAt }
+const result = pageDiscovery(stored?.result);
+let initialData: DiscoverData | null = result
+  ? { ...result, discoveredAt: result.discoveredAt ?? stored?.discoveredAt }
   : null;
 
 if (!initialData && runtime) {
@@ -37,17 +37,13 @@ if (!initialData && runtime) {
     new URL(`/disc/${encodeURIComponent(domain)}.json`, Astro.url.origin).href,
   );
   if (res.ok) {
-    const baseline = (await res.json()) as DiscoverData;
-    if (baseline.surfaces?.length) initialData = baseline;
+    const baseline = pageDiscovery((await res.json()) as DiscoverData);
+    if (baseline?.surfaces.length) initialData = baseline;
   }
 }
 
 // No KV and no baseline discovery surfaces → true 404.
 if (!initialData) return new Response(null, { status: 404 });
-
-// Probe verdicts: drop dead MCP endpoints and downgrade unverified public
-// claims, so this SSR path renders exactly what `discoveryDoc` would return.
-if (initialData.surfaces) initialData = { ...initialData, surfaces: applyEndpointVerdicts(initialData.surfaces) };
 
 Astro.response.headers.set("cache-control", "public, max-age=60");
 ---

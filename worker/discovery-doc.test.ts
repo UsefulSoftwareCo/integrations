@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import verdictsJson from "../output/mcp-endpoints.json";
 import { denylistEntries } from "../src/lib/catalog-denylist.ts";
-import { discoveryDoc, discoveryKvGet } from "./discovery-doc.ts";
+import { discoveryDoc, discoveryKvGet, pageDiscovery } from "./discovery-doc.ts";
 import type { Env } from "./env.ts";
 
 const origin = "https://integrations.sh";
@@ -170,6 +170,14 @@ describe("discoveryDoc trust corrections", () => {
     const doc = await discoveryDoc(envWith({ kv }), origin, "example.test");
     expect(authOf(doc)).toEqual({ status: "unknown" });
     expect(doc?.credentials).toEqual({});
+
+    // The HTML pages read the stored result directly to avoid another asset
+    // request on a KV hit. A baseline document has the same render shape.
+    const page = pageDiscovery(JSON.parse(kv["example.test"]).result);
+    expect(page?.surfaces).toEqual(doc?.surfaces);
+    expect(page?.credentials).toEqual(doc?.credentials);
+    expect(pageDiscovery({})).toBeNull();
+    expect(pageDiscovery({ surfaces: [] })?.surfaces).toEqual([]);
 
     const declared = { ...server, auth: { status: "required", entries: [{ ...entry, basis: { via: "declared", source: url } }] } } as const;
     const baseline = { ...result, surfaces: [server, other, declared] };

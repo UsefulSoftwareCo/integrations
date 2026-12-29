@@ -37,6 +37,12 @@ type DiscoveryDocWithSurfaces = DiscoverData & { surfaces: NonNullable<DiscoverD
 const hasSurfaceArray = (doc: DiscoverData | undefined): doc is DiscoveryDocWithSurfaces =>
   Array.isArray(doc?.surfaces);
 
+/** Render an already loaded KV or baseline document with the same corrections
+ * as the API. Keep the detection evidence and credentials with the surfaces. */
+export function pageDiscovery(doc?: DiscoverData) {
+  return hasSurfaceArray(doc) ? correctSurfaces(doc) : null;
+}
+
 /** Correct old deterministic fallback bindings without re-running discovery.
  * A successful initialize does not establish access to individual tools.
  * Retain explicit bindings and any credential another surface still uses. */

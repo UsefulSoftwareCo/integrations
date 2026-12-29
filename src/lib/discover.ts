@@ -30,6 +30,7 @@
 import type { DetectionResult, McpDetection } from "./detect.ts";
 import { probeMcpOnboarding } from "./detect.ts";
 import { catalogSeeds } from "./catalog-seed.ts";
+import { AddressRefused } from "./public-fetch.ts";
 import { validateSpecUrl, type SpecValidationResult } from "./spec-validate.ts";
 
 export const SLACK_MCP_USER_SCOPES = [
@@ -97,6 +98,24 @@ const MCP_MANUAL_ONBOARD_HOSTS: Record<string, { setup: string; generateUrl?: st
   },
 };
 
+// ── failure ───────────────────────────────────────────────────────────────────
+
+/** The run could not do its job: the model or the web backend was unavailable,
+ * or the model gave up. Distinct from a completed run that found nothing —
+ * callers must not store or serve a failed run as a result. */
+export class DiscoveryFailure extends Error {
+  constructor(
+    readonly source: "model" | "web",
+    /** Provider status and code, for operators. Never a provider's own message:
+     * those can quote part of the credential. */
+    readonly detail: string,
+    /** Every later run will fail the same way until someone acts. */
+    readonly permanent = false,
+  ) {
+    super(`discovery failed: ${detail}`);
+  }
+}
+
 // ── injected model (OpenAI-style tool-calling) ────────────────────────────────
 
 export interface ParsedToolCall {
@@ -120,6 +139,7 @@ export interface SearchHit {
 export interface WebBackend {
   readonly canSearch: boolean;
   search(query: string): Promise<SearchHit[]>;
+  /** Rejects when the page could not be read. */
   scrape(url: string): Promise<string>;
   sitemap(domain: string, urlRegex?: string): Promise<string[]>;
 }
@@ -368,6 +388,23 @@ export async function discover(
   const specValidations = new Map<string, SpecValidationResult>();
   const visited: string[] = [];
   let scrapes = 0;
+  // Whether the web backend ever answered. If it never did, "nothing found" is
+  // a statement about our tools, not about the service.
+  let webAnswered = false;
+  let webFailure: DiscoveryFailure | undefined;
+  const nothingAnswered = new DiscoveryFailure("web", "no search or page answered");
+  const reading = async (tool: () => Promise<string>, unavailable: string): Promise<string> => {
+    try {
+      const answer = await tool();
+      webAnswered = true;
+      return answer;
+    } catch (error) {
+      // A refused address is our answer about that one page, not an outage.
+      if (error instanceof AddressRefused) return `${unavailable} ${error.message}.`;
+      webFailure = error instanceof DiscoveryFailure ? error : (webFailure ?? nothingAnswered);
+      return unavailable;
+    }
+  };
   const progress = (m: string) => emit?.({ kind: "progress", message: m });
 
   const runTool = async (call: ParsedToolCall): Promise<string> => {
@@ -375,13 +412,17 @@ export async function discover(
       case "web_search": {
         const q = String(call.arguments.query ?? "");
         progress(`Searching: ${q.slice(0, 60)}`);
-        const hits = await web.search(q).catch(() => []);
-        return hits.length ? hits.map((h, i) => `${i + 1}. ${h.title} — ${h.url}\n   ${h.description}`).join("\n") : `No results for "${q}".`;
+        return reading(async () => {
+          const hits = await web.search(q);
+          return hits.length ? hits.map((h, i) => `${i + 1}. ${h.title} — ${h.url}\n   ${h.description}`).join("\n") : `No results for "${q}".`;
+        }, "Search is unavailable.");
       }
       case "scrape_sitemap": {
         progress("Scanning the sitemap…");
-        const urls = await web.sitemap(String(call.arguments.domain ?? domain), call.arguments.urlRegex ? String(call.arguments.urlRegex) : undefined).catch(() => []);
-        return urls.length ? `Sitemap URLs (${urls.length}):\n${urls.slice(0, 120).join("\n")}` : "No sitemap URLs found.";
+        return reading(async () => {
+          const urls = await web.sitemap(String(call.arguments.domain ?? domain), call.arguments.urlRegex ? String(call.arguments.urlRegex) : undefined);
+          return urls.length ? `Sitemap URLs (${urls.length}):\n${urls.slice(0, 120).join("\n")}` : "No sitemap URLs found.";
+        }, "The sitemap is unavailable.");
       }
       case "scrape_page": {
         const url = String(call.arguments.url ?? "");
@@ -390,7 +431,7 @@ export async function discover(
         scrapes++;
         visited.push(url);
         progress(`Reading ${hostPath(url)}`);
-        return `Markdown of ${url}:\n${(await web.scrape(url).catch(() => "")).slice(0, PER_DOC_CHARS)}`;
+        return reading(async () => `Markdown of ${url}:\n${(await web.scrape(url)).slice(0, PER_DOC_CHARS)}`, `Could not read ${url}.`);
       }
       case "record_credential": {
         const id = str(call.arguments.id);
@@ -435,6 +476,7 @@ export async function discover(
   };
 
   const finalize = async (summary: string, description?: string): Promise<DiscoveryResult> => {
+    if (webFailure && !webAnswered) throw webFailure;
     // Deterministically probe MCP servers the model discovered at hosts detect's
     // domain-scoped probes never reached (e.g. mcp.api.gusto.com/anthropic), so
     // merge() gets a real DCR/CIMD signal instead of trusting the model's prose.
@@ -480,16 +522,11 @@ export async function discover(
   // Hit the step cap without a finish. Ask once, no tools, for just a one-line
   // summary so we return a real sentence instead of a robotic fallback.
   progress("Wrapping up…");
-  let capSummary = "";
-  try {
-    messages.push({ role: "user", content: "Stop searching. In one line, summarize this service's integration surface and how to authenticate, based on what you've recorded. Reply with the sentence only." });
-    const turn = await chat(messages, []);
-    const c = (turn.message as { content?: unknown })?.content;
-    if (typeof c === "string") capSummary = c.trim();
-  } catch {
-    /* keep empty → merge supplies a default */
-  }
-  return finalize(capSummary);
+  if (surfaces.length === 0) throw new DiscoveryFailure("model", "the model never finished and recorded nothing");
+  messages.push({ role: "user", content: "Stop searching. In one line, summarize this service's integration surface and how to authenticate, based on what you've recorded. Reply with the sentence only." });
+  const turn = await chat(messages, []);
+  const content = (turn.message as { content?: unknown })?.content;
+  return finalize(typeof content === "string" ? content.trim() : "");
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -963,8 +1000,10 @@ function merge(r: DiscoveryResult, detect: DetectionResult, emit?: Emit): Discov
       emit?.({ kind: "surface", surface: existing });
       continue;
     }
+    // "none" describes initialize only. It neither requires OAuth nor rules
+    // out tool-level auth. Use domain OAuth only when the endpoint is silent.
     const auth: AuthStatus =
-      hasDetOauth || mcp.auth
+      mcp.auth === "oauth2" || (mcp.auth === undefined && hasDetOauth)
         ? { status: "required", entries: [{ use: [{ id: ensureOauthCred({ type: "mcp", url: mcp.url } as Surface), mechanics: { source: "well-known" } }], basis: { via: "detected", signal: "oauth-protected-resource", verifiedAt } }] }
         : { status: "unknown" };
     const s: Surface = { slug: assignSlug("MCP server", r.surfaces), name: "MCP server", type: "mcp", url: mcp.url, basis: { via: "detected", signal: "mcp:initialize", verifiedAt }, auth, notes: mcp.dcr || mcp.cimd ? "Self-onboarding (DCR/CIMD)" : undefined };

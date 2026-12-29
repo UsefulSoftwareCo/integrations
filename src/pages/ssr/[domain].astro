@@ -9,7 +9,8 @@
 // component renders both, so nothing can drift.
 import DomainPage from "~/components/DomainPage.astro";
 import { isDenylisted } from "~/lib/catalog-denylist.ts";
-import { aliasesOf, canonicalDomain } from "~/lib/domain-aliases.ts";
+import { discoveryKvGet } from "../../../worker/discovery-doc.ts";
+import { canonicalDomain } from "~/lib/domain-aliases.ts";
 import { applyEndpointVerdicts } from "~/lib/endpoint-verdicts.ts";
 import type { DiscoverData } from "~/lib/surface-sections.ts";
 
@@ -23,17 +24,7 @@ const domain = canonicalDomain(decodeURIComponent(Astro.params.domain ?? ""));
 // A denylisted domain has no page, whatever KV still holds for it.
 if (isDenylisted(domain)) return new Response(null, { status: 404 });
 
-const raw = runtime
-  ? await (async () => {
-      const stored = await runtime.env.DISCOVERY.get(domain);
-      if (stored) return stored;
-      for (const alias of aliasesOf(domain)) {
-        const aliasStored = await runtime.env.DISCOVERY.get(alias);
-        if (aliasStored) return aliasStored;
-      }
-      return null;
-    })()
-  : null;
+const raw = runtime ? await discoveryKvGet(runtime.env, domain) : null;
 // Parsed KV JSON — the envelope is StoredDiscovery, but old rows predate strict
 // typing, so read it as the loose render shape and let the island stay lenient.
 const stored = raw ? (JSON.parse(raw) as { result?: DiscoverData; discoveredAt?: string }) : null;

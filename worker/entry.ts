@@ -16,24 +16,35 @@ import resvgWasmModule from "@resvg/resvg-wasm/index_bg.wasm?module";
 import yogaWasmModule from "satori/yoga.wasm?module";
 import { apiContext, apiHandler } from "./api.ts";
 import { canonicalRedirect } from "./canonical.ts";
-import { discoveryDoc, discoveryKvGet } from "./discovery-doc.ts";
+import { correctSurfaces, discoveryDoc, discoveryKvGet } from "./discovery-doc.ts";
 import { apiJsonWithLiveIndex, domainsJsonWithLiveIndex, upsertLiveIndex } from "./live-index.ts";
-import { setChat, setWebBackend, discoverWithProgress, discoveryRefusal, preserveSlugs } from "./operations.ts";
+import {
+  addressRefusal,
+  DISCOVERY_UNAVAILABLE_MESSAGE,
+  discoverWithProgress,
+  discoveryRefusal,
+  invalidDomain,
+  preserveSlugs,
+  setChat,
+  setRunReporter,
+  setWebBackend,
+} from "./operations.ts";
+import { discoveryHealth, recordRun } from "./discovery-health.ts";
+import { openAiChat } from "./openai.ts";
 import { contextWeb, naiveWeb } from "../src/lib/contextdev.ts";
 import { isDenylisted } from "../src/lib/catalog-denylist.ts";
 import { DOMAIN_ALIASES, canonicalDomain } from "../src/lib/domain-aliases.ts";
-import { applyEndpointVerdicts } from "../src/lib/endpoint-verdicts.ts";
 import { isJunkDomain, logoHost, registrableDomain } from "../src/lib/favicon.ts";
-import { isSdkNotCli } from "../src/lib/surface-classify.ts";
 import { renderOgPng, type OgFonts, type OgImageData } from "../src/lib/og.tsx";
 import type { Surface } from "../src/lib/surface-view.ts";
 import type { Credential } from "../src/lib/surface-view.ts";
+import { DiscoveryFailure } from "../src/lib/discover.ts";
 import type { EdgeCaches, Env, ExecutionContext } from "./env.ts";
 import { McpDurableObject } from "./mcp-do.ts";
 
 // Bump when detect/discover output shape or logic changes, so the edge Cache API
 // (which survives deploys) stops serving results produced by the old code.
-const CACHE_VERSION = "21"; // 21: dynamic API responses carry CORS headers
+const CACHE_VERSION = "23"; // 23: failed discovery runs are no longer results
 const API_JSON_CACHE_VERSION = "1";
 
 // The discovery-loop model. gpt-5.4 drives the agentic tool-calling loop
@@ -48,55 +59,24 @@ const OPENAI_MODEL = "gpt-5.4";
 const OPENAI_URL = "https://api.openai.com/v1/chat/completions";
 const ogRuntime = { yoga: yogaWasmModule, resvg: resvgWasmModule };
 
-interface OpenAiToolCall {
-  id: string;
-  type: "function";
-  function: { name: string; arguments: string };
-}
-interface ChatCompletion {
-  choices?: Array<{ message?: { role: string; content?: string | null; tool_calls?: OpenAiToolCall[] } }>;
-  error?: { message?: string };
-}
-
-function parseArgs(raw: string): Record<string, unknown> {
-  try {
-    const v = JSON.parse(raw || "{}");
-    return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
 /** Wire the discovery loop's chat model + web backend to env bindings. `env` is
  * stable per isolate, so setting these each request is idempotent. */
 function wireAi(env: Env): void {
+  setRunReporter((run) => recordRun(env, run));
   setWebBackend(env.CONTEXT_DEV_API_KEY ? contextWeb(env.CONTEXT_DEV_API_KEY) : naiveWeb());
-  if (!env.OPENAI_API_KEY) {
-    setChat(null);
-    return;
-  }
-  setChat(async (messages, tools) => {
-    const body: Record<string, unknown> = { model: OPENAI_MODEL, messages, tools, tool_choice: "auto", parallel_tool_calls: true };
-    const res = await fetch(OPENAI_URL, {
-      method: "POST",
-      headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const d = (await res.json()) as ChatCompletion;
-    const message = d.choices?.[0]?.message ?? { role: "assistant", content: "" };
-    const toolCalls = (message.tool_calls ?? []).map((tc) => ({ id: tc.id, name: tc.function.name, arguments: parseArgs(tc.function.arguments) }));
-    return { message, toolCalls };
-  });
+  setChat(
+    env.OPENAI_API_KEY
+      ? openAiChat(env.OPENAI_API_KEY, OPENAI_MODEL, OPENAI_URL)
+      : async () => {
+          throw new DiscoveryFailure("model", "no OPENAI_API_KEY configured", true);
+        },
+  );
 }
 
-/** Prior surfaces for a domain: the same stored-or-baseline document the domain
- * page renders, whose slugs the prerendered pages already link to. */
-async function priorSurfaces(env: Env, origin: string, domain: string): Promise<Surface[]> {
-  return (await discoveryDoc(env, origin, domain))?.surfaces ?? [];
-}
-
-async function persistDiscovery(env: Env, result: { domain?: string; surfaces?: readonly unknown[]; summary?: unknown; discoveredAt?: string }, model: string): Promise<void> {
+async function persistDiscovery(env: Env, result: { domain?: string; surfaces?: readonly unknown[]; summary?: unknown; discoveredAt?: string; usedLlm?: boolean }, model: string): Promise<void> {
   if (!result.domain) return;
+  // Detection without the agent is not a mapped service.
+  if (!result.usedLlm) return;
   // Defense in depth: the stream route already refuses these, but nothing that
   // writes a durable record may take a host on trust.
   if (discoveryRefusal(canonicalDomain(result.domain))) return;
@@ -293,7 +273,7 @@ function correctStored(raw: string): string {
   try {
     const envelope = JSON.parse(raw) as { result?: { surfaces?: Surface[] } };
     if (envelope.result?.surfaces?.length) {
-      envelope.result.surfaces = applyEndpointVerdicts(envelope.result.surfaces.filter((s) => !isSdkNotCli(s)));
+      envelope.result = correctSurfaces({ ...envelope.result, surfaces: envelope.result.surfaces });
       return JSON.stringify(envelope);
     }
   } catch {
@@ -311,6 +291,7 @@ async function healthz(env: Env): Promise<Response> {
     .catch(() => "slow" as const);
   const body: Record<string, unknown> = { ok: true, version: CACHE_VERSION };
   if (kv === "slow") body.kv = "slow";
+  else body.discovery = await discoveryHealth(env);
   return json(body, 200, { "cache-control": "no-store" });
 }
 
@@ -625,7 +606,7 @@ async function handleRequest(
       // Who may become a catalog record is decided BEFORE the rate limiter and
       // before any LLM spend: the button is public, so the refusal has to be
       // the cheapest path, and it has to explain itself to the island.
-      const refusal = discoveryRefusal(domain);
+      const refusal = discoveryRefusal(domain) ?? (await addressRefusal(domain).catch(() => null));
       if (refusal) {
         track(env, ctx, request, "discovery_refused", { domain, reason: refusal.reason });
         return json({ error: refusal.message }, refusal.status);
@@ -641,12 +622,15 @@ async function handleRequest(
       const { readable, writable } = new TransformStream();
       const writer = writable.getWriter();
       const enc = new TextEncoder();
-      const send = (event: string, data: unknown) => writer.write(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      // A visitor who leaves mid-run closes the stream. That is not a failure of
+      // the run, whose result is still worth keeping.
+      const send = (event: string, data: unknown) =>
+        writer.write(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)).catch(() => {});
 
       // Cached results are free to serve; an uncached run costs an LLM loop —
       // cap those per client IP. 429 before the stream starts.
-      const cachedProbe = force ? undefined : await cache.match(cacheKey);
-      if (!cachedProbe && env.DISCOVER_LIMITER) {
+      const cached = force ? undefined : await cache.match(cacheKey);
+      if (!cached && env.DISCOVER_LIMITER) {
         const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
         const { success } = await env.DISCOVER_LIMITER.limit({ key: ip });
         if (!success) {
@@ -657,49 +641,47 @@ async function handleRequest(
       const producer = (async () => {
         const started = Date.now();
         try {
-          const cached = force ? undefined : await cache.match(cacheKey);
-          if (cached) {
-            const result = (await cached.json()) as { domain?: string; surfaces?: unknown[]; credentials?: Record<string, unknown>; usedLlm?: boolean; discoveredAt?: string };
-            await send("done", result);
-            track(env, ctx, request, "discovery_run", {
-              domain,
-              outcome: "cached",
-              duration_ms: Date.now() - started,
-              ...discoveryCounts(result),
-            });
-            // Backfill KV so a cache-served result still lands in durable storage.
-            ctx.waitUntil(persistDiscovery(env, result, OPENAI_MODEL));
-          } else {
-            const prior = await priorSurfaces(env, url.origin, domain);
-            const result = await discoverWithProgress(domain, (ev) => {
-              if (ev.kind === "progress") void send("progress", { message: ev.message });
-              else if (ev.kind === "credential") void send("credential", { id: ev.id, credential: ev.credential });
-              else if (ev.kind === "surface") void send("surface", ev.surface);
-            });
-            if (Array.isArray(result.surfaces)) preserveSlugs(result.surfaces as Surface[], prior);
-            await send("done", result);
-            track(env, ctx, request, "discovery_run", {
-              domain,
-              outcome: "done",
-              duration_ms: Date.now() - started,
-              ...discoveryCounts(result),
-            });
+          const result = cached
+            ? await cached.json() as Awaited<ReturnType<typeof discoverWithProgress>>
+            : await discoverWithProgress(domain, (ev) => {
+                if (ev.kind === "progress") void send("progress", { message: ev.message });
+                else if (ev.kind === "credential") void send("credential", { id: ev.id, credential: ev.credential });
+                else if (ev.kind === "surface") void send("surface", ev.surface);
+              });
+
+          // Both forced refresh and the JSON route's cache backfill can return
+          // nothing. Keep the last usable document and its original timestamp.
+          const prior = cached && result.surfaces?.length ? null : await discoveryDoc(env, url.origin, domain);
+          const keepPrior = !result.surfaces?.length && Boolean(prior?.surfaces?.length);
+          if (!cached && Array.isArray(result.surfaces)) preserveSlugs(result.surfaces as Surface[], prior?.surfaces ?? []);
+          await send("done", keepPrior ? prior : result);
+          track(env, ctx, request, "discovery_run", {
+            domain,
+            outcome: keepPrior ? "retained" : cached ? "cached" : "done",
+            duration_ms: Date.now() - started,
+            ...discoveryCounts(result),
+          });
+          if (keepPrior) return;
+          // The JSON route caches without storing, so a cached result may still
+          // need a row. One that has since been stored or corrected is newer.
+          if (cached && (await env.DISCOVERY.get(domain))) return;
+          if (!cached) {
             const toCache = new Response(JSON.stringify(result), {
               headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "public, max-age=86400" },
             });
             ctx.waitUntil(cache.put(cacheKey, toCache));
-            // Persist durably, keyed by the normalized domain, for render-time reads.
-            ctx.waitUntil(persistDiscovery(env, result, OPENAI_MODEL));
           }
+          ctx.waitUntil(persistDiscovery(env, result, OPENAI_MODEL));
         } catch (err) {
           track(env, ctx, request, "discovery_error", {
             domain,
             message: truncate(err instanceof Error ? err.message : String(err), 200),
+            source: err instanceof DiscoveryFailure ? err.source : "internal",
             duration_ms: Date.now() - started,
           });
-          await send("error", { message: "Discovery failed." });
+          await send("error", { message: DISCOVERY_UNAVAILABLE_MESSAGE });
         } finally {
-          await writer.close();
+          await writer.close().catch(() => {});
         }
       })();
       ctx.waitUntil(producer);
@@ -739,10 +721,13 @@ async function handleRequest(
       // The JSON `/api/{domain}/discover` runs the same loop as the stream and
       // writes the same KV row, so it refuses the same hosts, and before the
       // cache so a warm rejected result cannot be served either.
-      const apiDiscoverMatch = /^\/api\/([^/]+)\/discover\/?$/.exec(url.pathname);
-      if (apiDiscoverMatch) {
-        const target = canonicalDomain(decodeURIComponent(apiDiscoverMatch[1]));
-        const refusal = discoveryRefusal(target);
+      // `/detect` stores nothing, so it takes any domain that is a public one.
+      const apiDomainMatch = /^\/api\/([^/]+)\/(discover|detect)\/?$/.exec(url.pathname);
+      if (apiDomainMatch && request.method === "GET") {
+        const target = canonicalDomain(decodeURIComponent(apiDomainMatch[1]));
+        const refusal =
+          (apiDomainMatch[2] === "discover" ? discoveryRefusal(target) : invalidDomain(target)) ??
+          (await addressRefusal(target).catch(() => null));
         if (refusal) {
           track(env, ctx, request, "discovery_refused", { domain: target, reason: refusal.reason });
           return json({ error: refusal.message }, refusal.status);

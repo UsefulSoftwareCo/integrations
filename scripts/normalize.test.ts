@@ -8,6 +8,7 @@ import {
   buildDiscoveredEntries,
   buildIndex,
   buildSearchIndex,
+  mcpSurfaceAuth,
   withheldDiscoveredMcp,
 } from "./normalize.ts";
 import { denylistEntries } from "../src/lib/catalog-denylist.ts";
@@ -500,5 +501,24 @@ describe("MCP overrides correcting feed URLs", () => {
 
   test("AppDeploy points at its documented production server", () => {
     expect(override("appdeploy").mcp.remoteUrl).toBe("https://api-v2.appdeploy.ai/mcp");
+  });
+});
+
+describe("MCP surface auth from the endpoint probe", () => {
+  const declared = () => true;
+  const unseen = () => false;
+
+  test("an endpoint with OAuth protected-resource metadata and no feed claim publishes oauth", () => {
+    expect(mcpSurfaceAuth({ remoteUrl: "https://mcp.example.com" }, declared)).toEqual({ kind: "oauth" });
+  });
+
+  test("a feed's own claim wins over the probe", () => {
+    expect(mcpSurfaceAuth({ remoteUrl: "https://mcp.example.com", authTypes: ["API_KEY"] }, declared)).toEqual({
+      kind: "api_key",
+    });
+  });
+
+  test("an endpoint the probe found no OAuth metadata for stays unknown", () => {
+    expect(mcpSurfaceAuth({ remoteUrl: "https://mcp.example.com" }, unseen)).toBeUndefined();
   });
 });

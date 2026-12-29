@@ -1,0 +1,70 @@
+{
+  "slug": "socialfetch",
+  "name": "Social Fetch",
+  "tagline": "Public social media data, comments, and transcripts over MCP and REST.",
+  "description": "Social Fetch gives agents structured JSON for public profiles, posts, comments, search results, ad libraries, and video transcripts across 88 platforms including TikTok, Instagram, YouTube, X, Reddit, and LinkedIn. It exposes a hosted Streamable HTTP MCP server and a REST API backed by one OpenAPI 3.0 spec.",
+  "domain": "socialfetch.dev",
+  "icon": "https://www.google.com/s2/favicons?domain=socialfetch.dev&sz=64",
+  "categories": [
+    "social-media",
+    "data",
+    "ai"
+  ],
+  "auth": {
+    "methods": [
+      {
+        "type": "oauth2",
+        "label": "Social Fetch account (OAuth 2.1)",
+        "note": "The hosted MCP server supports OAuth 2.1 with PKCE and dynamic client registration; the authorization server is https://app.socialfetch.dev."
+      },
+      {
+        "type": "api_key",
+        "label": "API key",
+        "note": "Keys start with sfk_ and are sent in the x-api-key header for both REST and MCP."
+      }
+    ],
+    "guide": "**Hosted MCP with OAuth 2.1 (fastest for interactive clients):** connect directly to Social Fetch's Streamable HTTP endpoint and sign in through the browser:\n\n```bash\nclaude mcp add --transport http socialfetch https://api.socialfetch.dev/mcp\n```\n\nDuring this verification session, an unauthenticated `POST` to `https://api.socialfetch.dev/mcp` returned HTTP 401 with `WWW-Authenticate: Bearer resource_metadata=\"https://api.socialfetch.dev/.well-known/oauth-protected-resource\", scope=\"socialfetch:read\"`, and the protected-resource document returned `authorization_servers: [\"https://app.socialfetch.dev\"]` with dynamic client registration enabled.\n\n**Hosted MCP with an API key (headless/CI/n8n):** create an `sfk_...` key at https://app.socialfetch.dev/api-keys and pass it in the `x-api-key` header:\n\n```bash\nclaude mcp add --transport http socialfetch \"https://api.socialfetch.dev/mcp?platforms=reddit,twitter\" \\\n  --header \"x-api-key: $SOCIALFETCH_API_KEY\"\n```\n\nDo not send an `sfk_` key in `Authorization: Bearer` — Bearer auth on `/mcp` is reserved for OAuth access tokens.\n\n**REST API:** send the same `x-api-key` header to `https://api.socialfetch.dev`. An unauthenticated `GET /v1/reddit/search?query=test` returned HTTP 402 `payment_required` requesting `x-api-key`:\n\n```bash\ncurl -G \"https://api.socialfetch.dev/v1/reddit/search\" \\\n  -H \"x-api-key: $SOCIALFETCH_API_KEY\" \\\n  --data-urlencode \"query=mcp server\"\n```\n\nKeep the key in an environment variable and out of client-side code. New accounts receive 100 free credits with no card required.",
+    "sources": [
+      {
+        "title": "Social Fetch MCP integration docs",
+        "url": "https://www.socialfetch.dev/docs/integrations/mcp"
+      },
+      {
+        "title": "Social Fetch OpenAPI 3.0 specification",
+        "url": "https://api.socialfetch.dev/openapi.json"
+      },
+      {
+        "title": "Social Fetch API documentation",
+        "url": "https://www.socialfetch.dev/docs"
+      }
+    ],
+    "generatedAt": "2026-12-29",
+    "verified": true
+  },
+  "interfaces": [
+    {
+      "format": "mcp",
+      "name": "Social Fetch MCP",
+      "origin": "vendor",
+      "endpoint": "https://api.socialfetch.dev/mcp",
+      "auth": "mixed",
+      "authHeader": "x-api-key: {api_key}",
+      "docs": "https://www.socialfetch.dev/docs/integrations/mcp",
+      "note": "Supports OAuth 2.1 with dynamic client registration (https://app.socialfetch.dev) or an sfk_ API key in the x-api-key header. Authorization: Bearer is reserved for OAuth tokens. Append ?platforms=... or ?preset=starter to scope the listed tools."
+    },
+    {
+      "format": "openapi",
+      "name": "Social Fetch API",
+      "origin": "vendor",
+      "endpoint": "https://api.socialfetch.dev",
+      "spec": "https://api.socialfetch.dev/openapi.json",
+      "auth": "api_key",
+      "authHeader": "x-api-key: {api_key}",
+      "docs": "https://www.socialfetch.dev/docs"
+    }
+  ],
+  "links": {
+    "homepage": "https://www.socialfetch.dev",
+    "docs": "https://www.socialfetch.dev/docs"
+  }
+}

@@ -15,6 +15,7 @@ import {
   DISCOVER_DESCRIPTION,
   DiscoverParams,
   DiscoverResult,
+  DiscoveryUnavailable,
   runDetect,
   runDiscover,
 } from "./operations.ts";
@@ -34,6 +35,7 @@ const Discover = Tool.make("discover", {
   description: DISCOVER_DESCRIPTION,
   parameters: DiscoverParams,
   success: DiscoverResult,
+  failure: DiscoveryUnavailable,
 })
   // Read-only (only fetches public pages) but not idempotent: the LLM fallback
   // is non-deterministic and costs tokens, so it shouldn't be auto-replayed.

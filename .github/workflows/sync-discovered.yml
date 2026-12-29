@@ -107,3 +107,15 @@ jobs:
           # non-fast-forward; rebase our one commit on top instead of failing.
           git pull --rebase origin main
           git push origin HEAD:main
+
+      # Runs last and always: the sync itself still works while the discovery
+      # agent does not, and then nothing else turns red.
+      - name: Check that discovery works
+        if: always()
+        run: |
+          health=$(curl -fsS --max-time 20 --retry 3 https://integrations.sh/healthz)
+          echo "$health"
+          if [ "$(jq -r '.discovery.status' <<<"$health")" = "failing" ]; then
+            echo "::error::Mapping new services is failing. The Worker logs name the cause: search integrationsdotsh for 'discovery run failed'."
+            exit 1
+          fi

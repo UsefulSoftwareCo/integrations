@@ -103,6 +103,13 @@ Every event also carries `user_agent`, `country`, and `path` on the server side.
 `DISCOVERY.get("stripe.com")` with a 2s timeout; slow KV adds `kv: "slow"`
 without failing the check (external uptime monitor target).
 
+`discovery` says whether the mapping agent works: `{ status: "ok" }`, or
+`{ status: "failing", source, since }` once runs have failed for ten minutes
+without a success, or at once for a cause that cannot fix itself (a rejected key,
+a spent quota). It clears on
+the next run that succeeds. The nightly sync fails while it says `failing`. The
+exact cause is in the Worker logs: search for `discovery run failed`.
+
 ## 07:45 update — TPM bump landed (180M/min)
 - Driver restarted at concurrency 16; ~560 domains done, batch 3 in flight.
 - narvar rerun: correct empty result (no public dev surface). opentools.com is

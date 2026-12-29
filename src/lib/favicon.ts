@@ -26,6 +26,11 @@ const JUNK_HOSTING_SUFFIXES = [
   "pages.dev",
   "azurecontainerapps.io",
   "github.io",
+  // Names that stand in for an address, never a service's own domain.
+  "trycloudflare.com",
+  "nip.io",
+  "sslip.io",
+  "xip.io",
 ];
 
 /**

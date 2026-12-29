@@ -151,7 +151,7 @@ if a key is absent):
 
 | Var | Used for |
 | --- | --- |
-| `OPENAI_API_KEY` | the discovery LLM (discover is skipped without it) |
+| `OPENAI_API_KEY` | the discovery LLM (discover answers with an error without it) |
 | `CONTEXT_DEV_API_KEY` | web-search grounding (falls back to a naive fetch) |
 | `CONTEXT_DEV_LOGO_CLIENT_ID` | branding for the `/logo` proxy |
 

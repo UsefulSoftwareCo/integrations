@@ -1,3 +1,5 @@
+import { publicFetch } from "./public-fetch.ts";
+
 export type SpecValidationResult =
   | { ok: true; kind: string }
   | { ok: false; reason: string };
@@ -27,7 +29,7 @@ export function sniffOpenApiHead(contentType: string | null, head: string): "ope
 export async function validateSpecUrl(
   url: string,
   type: "http" | "graphql",
-  fetchImpl: FetchLike = fetch,
+  fetchImpl: FetchLike = publicFetch,
 ): Promise<SpecValidationResult> {
   if (type === "graphql" && url === "introspection") return { ok: true, kind: "introspection" };
 

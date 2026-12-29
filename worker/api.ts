@@ -22,6 +22,7 @@ import {
   DISCOVER_DESCRIPTION,
   DiscoverParams,
   DiscoverResult,
+  DiscoveryUnavailable,
   runDetect,
   runDiscover,
 } from "./operations.ts";
@@ -182,6 +183,7 @@ const Detect = HttpApiEndpoint.get("detect", "/api/:domain/detect", {
 const Discover = HttpApiEndpoint.get("discover", "/api/:domain/discover", {
   params: DiscoverParams,
   success: DiscoverResult,
+  error: DiscoveryUnavailable.pipe(HttpApiSchema.status(503)).annotate({ description: "The mapping run failed. Nothing was stored; try again later." }),
 })
   .annotate(OpenApi.Summary, "Discover how to authenticate with a domain's API")
   .annotate(OpenApi.Description, DISCOVER_DESCRIPTION);

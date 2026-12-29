@@ -9,7 +9,8 @@
  * `contextWeb(key)` is the real backend; `naiveWeb()` is a keyless fallback
  * (raw fetch + tag strip, no search) so the worker still runs without a key.
  */
-import type { SearchHit, WebBackend } from "./discover.ts";
+import { DiscoveryFailure, type SearchHit, type WebBackend } from "./discover.ts";
+import { publicFetch, validateAddress } from "./public-fetch.ts";
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -58,6 +59,11 @@ async function ctxSlot<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** context.dev itself turned us away (bad key, spent quota, outage), as opposed
+ * to one page being unreadable. The agent must not mistake that for "this
+ * service has no docs". */
+const accountRefused = (status: number): boolean => status === 401 || status === 402 || status === 429;
+
 export function contextWeb(apiKey: string, fetchImpl: FetchLike = fetch): WebBackend {
   const auth = { authorization: `Bearer ${apiKey}` };
   const withTimeout = async (fn: (signal: AbortSignal) => Promise<Response>) => {
@@ -84,47 +90,45 @@ export function contextWeb(apiKey: string, fetchImpl: FetchLike = fetch): WebBac
             }),
           ),
         ));
-        if (!res.ok) return [];
+        if (!res.ok) throw new DiscoveryFailure("web", `context.dev search ${res.status}`);
         const j = (await res.json()) as { results?: Array<{ url?: string; title?: string; description?: string; relevance?: string }> };
         return (j.results ?? [])
           .filter((r) => r.url)
           .slice(0, 6)
           .map((r) => ({ url: r.url as string, title: r.title ?? "", description: r.description ?? "", relevance: r.relevance ?? "" }));
-      } catch {
-        return [];
+      } catch (error) {
+        if (error instanceof DiscoveryFailure) throw error;
+        throw new DiscoveryFailure("web", "context.dev search did not answer");
       }
     },
     async scrape(url: string): Promise<string> {
-      try {
-        const u = `${CTX_BASE}/web/scrape/markdown?url=${encodeURIComponent(url)}&includeLinks=true`;
-        const res = await ctxSlot(() => retrying(() => withTimeout((signal) => fetchImpl(u, { headers: auth, signal }))));
-        if (!res.ok) return `Scrape failed (HTTP ${res.status}) for ${url}`;
-        const j = (await res.json()) as { markdown?: string };
-        const md = typeof j.markdown === "string" ? j.markdown.trim() : "";
-        return md ? md.slice(0, MAX_SCRAPE_CHARS) : `No readable content extracted from ${url}`;
-      } catch {
-        return `Scrape error for ${url} (timeout or network)`;
-      }
+      await validateAddress(url);
+      const u = `${CTX_BASE}/web/scrape/markdown?url=${encodeURIComponent(url)}&includeLinks=true`;
+      const res = await ctxSlot(() => retrying(() => withTimeout((signal) => fetchImpl(u, { headers: auth, signal }))));
+      if (accountRefused(res.status) || res.status >= 500) throw new DiscoveryFailure("web", `context.dev scrape ${res.status}`);
+      if (!res.ok) return `Scrape failed (HTTP ${res.status}) for ${url}`;
+      const j = (await res.json()) as { markdown?: string };
+      const md = typeof j.markdown === "string" ? j.markdown.trim() : "";
+      if (!md) throw new Error("no readable content");
+      return md.slice(0, MAX_SCRAPE_CHARS);
     },
     async sitemap(domain: string, urlRegex?: string): Promise<string[]> {
-      try {
-        const u = new URL(`${CTX_BASE}/web/scrape/sitemap`);
-        u.searchParams.set("domain", domain);
-        u.searchParams.set("maxLinks", "300");
-        if (urlRegex) u.searchParams.set("urlRegex", urlRegex);
-        const res = await ctxSlot(() => retrying(() => withTimeout((signal) => fetchImpl(u.toString(), { headers: auth, signal }))));
-        if (!res.ok) return [];
-        const j = (await res.json()) as { urls?: string[] };
-        return Array.isArray(j.urls) ? j.urls.slice(0, 300) : [];
-      } catch {
-        return [];
-      }
+      await validateAddress(`https://${domain}/`);
+      const u = new URL(`${CTX_BASE}/web/scrape/sitemap`);
+      u.searchParams.set("domain", domain);
+      u.searchParams.set("maxLinks", "300");
+      if (urlRegex) u.searchParams.set("urlRegex", urlRegex);
+      const res = await ctxSlot(() => retrying(() => withTimeout((signal) => fetchImpl(u.toString(), { headers: auth, signal }))));
+      if (accountRefused(res.status) || res.status >= 500) throw new DiscoveryFailure("web", `context.dev sitemap ${res.status}`);
+      if (!res.ok) return [];
+      const j = (await res.json()) as { urls?: string[] };
+      return Array.isArray(j.urls) ? j.urls.slice(0, 300) : [];
     },
   };
 }
 
 /** Keyless fallback: raw fetch + tag strip, no search/sitemap. Weak on SPA docs. */
-export function naiveWeb(fetchImpl: FetchLike = fetch): WebBackend {
+export function naiveWeb(fetchImpl: FetchLike = publicFetch): WebBackend {
   return {
     canSearch: false,
     async search(): Promise<SearchHit[]> {
@@ -146,9 +150,8 @@ export function naiveWeb(fetchImpl: FetchLike = fetch): WebBackend {
         const raw = await res.text();
         if (!res.ok) return `HTTP ${res.status} for ${url}`;
         const text = /json|text\/plain|markdown/i.test(ct) ? raw : stripHtml(raw);
+        if (!text.trim()) throw new Error("no readable content");
         return text.slice(0, MAX_SCRAPE_CHARS);
-      } catch {
-        return `Failed to fetch ${url} (timeout or network error)`;
       } finally {
         clearTimeout(t);
       }

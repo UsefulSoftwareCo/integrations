@@ -10,12 +10,14 @@
 import { Effect, Schema } from "effect";
 import { detect } from "../src/lib/detect.ts";
 import { withVerifiedSurfaces } from "../src/lib/verified-discovery.ts";
-import { discover, type ChatFn, type DiscoverEvent, type WebBackend } from "../src/lib/discover.ts";
+import { discover, DiscoveryFailure, type ChatFn, type DiscoverEvent, type WebBackend } from "../src/lib/discover.ts";
 import { naiveWeb } from "../src/lib/contextdev.ts";
 import { Credential, CredentialType, DISCOVERY_VERSION, Surface } from "../src/lib/discovery-schema.ts";
 import { canonicalDomain } from "../src/lib/domain-aliases.ts";
 import { denylistEntry } from "../src/lib/catalog-denylist.ts";
 import { isPlatformHost, registrableDomain } from "../src/lib/favicon.ts";
+import { isPublicIp, resolveHost, type Resolve } from "../src/lib/public-fetch.ts";
+import type { DiscoveryRun } from "./discovery-health.ts";
 
 export const DetectParams = Schema.Struct({ domain: Schema.String });
 
@@ -44,7 +46,10 @@ export const DETECT_DESCRIPTION =
  * valid JSON value). */
 export const runDetect = (domain: string): Effect.Effect<typeof DetectionResult.Type> =>
   Effect.promise(async () => {
-    const r = await detect(canonicalDomain(domain));
+    const canonical = canonicalDomain(domain);
+    const refusal = invalidDomain(canonical) ?? (await addressRefusal(canonical));
+    if (refusal) return { domain: canonical, found: [], mcp: [], errors: [refusal.message] };
+    const r = await detect(canonical);
     return JSON.parse(JSON.stringify(r)) as typeof DetectionResult.Type;
   });
 
@@ -94,6 +99,24 @@ let webBackend: WebBackend | null = null;
 export const setWebBackend = (b: WebBackend): void => {
   webBackend = b;
 };
+
+/** Where the outcome of each agent run is reported. Set by the Worker, which
+ * keeps it in KV so that an outage is visible from outside (/healthz). */
+let reportRun: ((run: DiscoveryRun) => Promise<void>) | null = null;
+export const setRunReporter = (fn: typeof reportRun): void => {
+  reportRun = fn;
+};
+
+let resolve: Resolve = resolveHost;
+export const setResolver = (fn: Resolve | null): void => {
+  resolve = fn ?? resolveHost;
+};
+
+/** What a caller sees when a run fails. The cause goes to the operators. */
+export const DiscoveryUnavailable = Schema.Struct({
+  error: Schema.String.annotate({ description: "Why no result was produced. Nothing was stored." }),
+});
+export const DISCOVERY_UNAVAILABLE_MESSAGE = "Mapping isn't working right now. Nothing was saved. Please try again later.";
 
 /** The engine's Credential.type is a free string (the model writes it);
  * the wire schema is the CredentialType enum. Coerce off-vocabulary → custom. */
@@ -161,17 +184,41 @@ export const packDiscovery = (domain: string, detect: unknown, disc: Awaited<Ret
     }),
   );
 
+type Refusal = { status: 400 | 403; reason: string; message: string };
+
+/** A bare host name with a public suffix, and nothing else: no port, path,
+ *  credentials or fragment, which would make the host we check differ from the
+ *  host we request. */
+export function invalidDomain(domain: string): Refusal | null {
+  const refusal: Refusal = { status: 400, reason: "not-registrable", message: `${domain} is not a registrable domain` };
+  if (/\s/.test(domain) || !registrableDomain(domain)) return refusal;
+  try {
+    const url = new URL(`https://${domain}`);
+    return url.href === `https://${url.hostname}/` && !domain.includes("/") ? null : refusal;
+  } catch {
+    return refusal;
+  }
+}
+
+/** Validate the address before mapping: the domain has to exist, and to point
+ *  at the public internet. Rejects when DNS could not be asked. */
+export async function addressRefusal(domain: string): Promise<Refusal | null> {
+  const { exists, addresses } = await resolve(domain);
+  if (!exists) return { status: 400, reason: "no-such-domain", message: `${domain} does not exist` };
+  if (!addresses.every(isPublicIp)) return { status: 400, reason: "not-public", message: `${domain} is not a public address` };
+  return null;
+}
+
 /** Why a domain may not become a catalog record, if it may not. A platform host
  *  (`*.vercel.app`, `*.run.app`) is someone's deployment rather than a service,
  *  a denylisted domain was rejected on purpose, and a bare label or an IP
  *  literal is not a domain at all. Every path that runs or stores discovery
  *  asks this first — the discovery button is public. */
-export function discoveryRefusal(domain: string): { status: 400 | 403; reason: string; message: string } | null {
+export function discoveryRefusal(domain: string): Refusal | null {
   const denied = denylistEntry(domain);
   if (denied) return { status: 403, reason: "denylisted", message: denied.reason };
-  if (!registrableDomain(domain)) {
-    return { status: 400, reason: "not-registrable", message: `${domain} is not a registrable domain` };
-  }
+  const invalid = invalidDomain(domain);
+  if (invalid) return invalid;
   if (isPlatformHost(domain)) {
     return {
       status: 400,
@@ -199,33 +246,44 @@ const packRefusal = (domain: string, message: string) =>
     }),
   );
 
-/** The discover handler, shared by REST and MCP. Detect-first to seed the agent
- * with authoritative signals; the model then drives its own discovery trajectory. */
-export const runDiscover = (domain: string): Effect.Effect<typeof DiscoverResult.Type> =>
-  Effect.promise(async () => {
-    const canonical = canonicalDomain(domain);
-    const refusal = discoveryRefusal(canonical);
+/** Detection, then the agent. A run that fails throws a DiscoveryFailure: a
+ * failure packed as an empty result is indistinguishable from "this service has
+ * no integrations", and gets stored and served as one. */
+async function mapDomain(domain: string, emit?: (event: DiscoverEvent) => void): Promise<typeof DiscoverResult.Type> {
+  const canonical = canonicalDomain(domain);
+  emit?.({ kind: "progress", message: "Checking well-known endpoints…" });
+  try {
+    const refusal = discoveryRefusal(canonical) ?? (await addressRefusal(canonical));
     if (refusal) return packRefusal(canonical, refusal.message);
     const d = await detect(canonical);
+    emit?.({ kind: "progress", message: d.found.length ? `Detected: ${d.found.join(", ")}` : "No standard signals — searching" });
+    // No model wired at all (the MCP Durable Object, scripts, tests): detection
+    // only, which `usedLlm: false` says. The Worker always wires one.
     if (!chatFn) return packDiscovery(d.domain, d, null, false);
-    const disc = await discover(d.domain, d, chatFn, webBackend ?? naiveWeb()).catch(() => null);
+    const disc = await discover(d.domain, d, chatFn, webBackend ?? naiveWeb(), emit);
+    await reportRun?.({ ok: true });
     return packDiscovery(d.domain, d, disc, true);
+  } catch (error) {
+    const failure =
+      error instanceof DiscoveryFailure
+        ? { source: error.source, detail: error.detail, permanent: error.permanent }
+        : { source: "internal" as const, detail: error instanceof Error ? error.message : String(error), permanent: false };
+    await reportRun?.({ ok: false, ...failure });
+    throw error;
+  }
+}
+
+/** The discover handler, shared by REST and MCP. Detect-first to seed the agent
+ * with authoritative signals; the model then drives its own discovery trajectory. */
+export const runDiscover = (domain: string): Effect.Effect<typeof DiscoverResult.Type, typeof DiscoveryUnavailable.Type> =>
+  Effect.tryPromise({
+    try: () => mapDomain(domain),
+    catch: () => ({ error: DISCOVERY_UNAVAILABLE_MESSAGE }),
   });
 
 /** Same pipeline as runDiscover, but emits events as it goes — status `progress`
  * plus `credential`/`surface` partials the moment the agent records each. Used by
  * the Worker's SSE stream endpoint; returns the JSON-clean result so the stream
  * can also warm the edge cache. */
-export const discoverWithProgress = async (
-  domain: string,
-  emit: (event: DiscoverEvent) => void,
-): Promise<typeof DiscoverResult.Type> => {
-  const refusal = discoveryRefusal(canonicalDomain(domain));
-  if (refusal) return packRefusal(canonicalDomain(domain), refusal.message);
-  emit({ kind: "progress", message: "Checking well-known endpoints…" });
-  const d = await detect(canonicalDomain(domain));
-  emit({ kind: "progress", message: d.found.length ? `Detected: ${d.found.join(", ")}` : "No standard signals — searching" });
-  if (!chatFn) return packDiscovery(d.domain, d, null, false);
-  const disc = await discover(d.domain, d, chatFn, webBackend ?? naiveWeb(), emit).catch(() => null);
-  return packDiscovery(d.domain, d, disc, true);
-};
+export const discoverWithProgress = (domain: string, emit: (event: DiscoverEvent) => void): Promise<typeof DiscoverResult.Type> =>
+  mapDomain(domain, emit);

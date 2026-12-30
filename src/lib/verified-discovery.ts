@@ -1,5 +1,6 @@
 import featurebase from "../../curated/featurebase.json";
 import githubIbm from "../../curated/github-ibm.json";
+import google from "../../curated/google.json";
 import type { DiscoveryResult } from "./discovery-schema.ts";
 import type { Surface } from "./surface-view.ts";
 
@@ -9,6 +10,31 @@ const restBasis = { via: "discovered", evidence: [rest.docs] } as const;
 const mcpBasis = { via: "discovered", evidence: [mcp.docs, featurebase.links.registry] } as const;
 const ibmRest = githubIbm.interfaces.find((i) => i.format === "openapi")!;
 const ibmBasis = { via: "discovered", evidence: [ibmRest.docs] } as const;
+
+/** One of Google's hosted Workspace MCP servers. The product's REST API comes from the saved lookup. */
+function googleServer(slug: string, domain: string, description: string, summary: string): [string, DiscoveryResult] {
+  const server = google.interfaces.find((i) => i.slug === slug)!;
+  const basis = { via: "discovered", evidence: [server.docs] } as const;
+  return [domain, {
+    version: 3,
+    domain,
+    description,
+    summary,
+    credentials: {
+      google_mcp_oauth: {
+        type: "oauth2",
+        label: "Google OAuth client for AI agents",
+        setup: "In your own Google Cloud project, turn on the product's API and its MCP API, and create an OAuth client with \"Use this client for an AI-powered agent\" selected. Give its client ID and secret to your MCP client.",
+      },
+    },
+    surfaces: [{
+      type: "mcp", name: server.name, slug, url: server.endpoint, docs: server.docs,
+      transports: ["streamable-http"],
+      basis,
+      auth: { status: "required", entries: [{ basis, use: [{ id: "google_mcp_oauth", mechanics: { source: "well-known" } }] }] },
+    }],
+  }];
+}
 
 // Only opt in interfaces with verified locators, stable page slugs and complete
 // credential bindings. The search catalog alone doesn't carry all three.
@@ -50,6 +76,9 @@ const verified = new Map<string, DiscoveryResult>([
       },
     ],
   }],
+  googleServer("google-docs-mcp", "docs.google.com", "Google Docs is Google's online document editor.", "Google Docs offers a REST API and Google's own MCP server. Both use Google OAuth 2.0."),
+  googleServer("google-sheets-mcp", "sheets.google.com", "Google Sheets is Google's online spreadsheet editor.", "Google Sheets offers a REST API, with an API key for public data or Google OAuth 2.0, and Google's own MCP server, with Google OAuth 2.0."),
+  googleServer("google-slides-mcp", "slides.google.com", "Google Slides is Google's online presentation editor.", "Google Slides offers a REST API and Google's own MCP server. Both use Google OAuth 2.0."),
   // GitHub's public API description for Enterprise Server names a placeholder host, so this
   // record links the docs and gives the real address instead.
   [githubIbm.domain, {

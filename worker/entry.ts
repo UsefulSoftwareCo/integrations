@@ -40,7 +40,7 @@ import { isDenylisted } from "../src/lib/catalog-denylist.ts";
 import { DOMAIN_ALIASES, canonicalDomain } from "../src/lib/domain-aliases.ts";
 import { isJunkDomain, logoHost, registrableDomain } from "../src/lib/favicon.ts";
 import { renderOgPng, type OgFonts, type OgImageData, type OgInput } from "../src/lib/og.tsx";
-import { domainFromUrlPath } from "../src/lib/domain-input.ts";
+import { domainFromUrlPath, pageWithoutWww } from "../src/lib/domain-input.ts";
 import type { Surface } from "../src/lib/surface-view.ts";
 import type { Credential } from "../src/lib/surface-view.ts";
 import { DiscoveryFailure } from "../src/lib/discover.ts";
@@ -432,7 +432,13 @@ export function createExports(manifest: SSRManifest) {
 
   const fetchHandler = async (request: Request, env: Env, ctx: ExecutionContext): Promise<Response> => {
     try {
-      return await handleRequest(request, env, ctx, manifest, app);
+      const response = await handleRequest(request, env, ctx, manifest, app);
+      if (response.status !== 404 || (request.method !== "GET" && request.method !== "HEAD")) return response;
+      const target = new URL(request.url);
+      const path = pageWithoutWww(target.pathname);
+      if (!path) return response;
+      target.pathname = path;
+      return Response.redirect(target.toString(), 302);
     } catch (err) {
       const message = truncate(err instanceof Error ? err.message : String(err), 200);
       const stack = truncate(err instanceof Error ? (err.stack ?? "") : "", 300);

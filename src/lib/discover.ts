@@ -948,7 +948,8 @@ function merge(r: DiscoveryResult, detect: DetectionResult, emit?: Emit): Discov
     const free = Object.entries(r.credentials).find(([id, c]) => !used.has(id) && isOauthCred(c));
     if (free) return free[0];
     let id = "oauth";
-    for (let n = 2; r.credentials[id]; n++) id = `oauth-${n}`;
+    const taken = (candidate: string) => r.credentials[candidate] || used.has(candidate) || detect.integrationsJson?.result?.credentials?.[candidate];
+    for (let n = 2; taken(id); n++) id = `oauth-${n}`;
     const c: Credential = {
       type: "oauth2",
       label: "OAuth 2.0",

@@ -280,6 +280,35 @@ describe("discover MCP onboarding overrides", () => {
     expect(result.credentials.samva_cli_oauth?.setup).toBe("Run `samva login` to complete the device flow.");
   });
 
+  test("gives a detected MCP sign-in its own id when a declared CLI uses the declared one", async () => {
+    const source = "https://samva.dev/.well-known/integrations.json";
+    const setup = "Run `samva login` to complete the device flow.";
+    const declared = (type: "mcp" | "cli") => ({ status: "required" as const, entries: [{ use: [{ id: "oauth", mechanics: type === "cli" ? { source: "cli" as const, command: "samva login" } : { source: "well-known" as const } }], basis: { via: "declared" as const, source } }] });
+    const detect: DetectionResult = {
+      ...mcpDetection({ url: "https://mcp.samva.dev/mcp", authorizationServer: "https://mcp.samva.dev", authorizationServerMetadataFetched: true, cimd: true }),
+      domain: "samva.dev",
+      integrationsJson: {
+        url: source,
+        result: {
+          version: 3,
+          credentials: { oauth: { type: "oauth2", label: "Samva login", setup } },
+          surfaces: [
+            { slug: "samva-mcp", name: "Samva hosted MCP", type: "mcp", url: "https://mcp.samva.dev/mcp", basis: { via: "declared", source }, auth: declared("mcp") },
+            { slug: "samva-cli", name: "Samva CLI", type: "cli", command: "samva", basis: { via: "declared", source }, auth: declared("cli") },
+          ],
+        },
+      },
+    };
+    const chat: ChatFn = async () => ({
+      message: { role: "assistant", content: null },
+      toolCalls: [{ id: "finish-1", name: "finish", arguments: { summary: "Samva exposes MCP and CLI surfaces.", description: "Samva is an email API." } }],
+    });
+
+    const result = await discover(detect.domain, detect, chat, web);
+    if (!result) throw new Error("discover returned null");
+    expect(result.credentials.oauth?.setup).toBe(setup);
+  });
+
   test("rewrites Slack no-DCR MCP setup to manual registration with the manifest deep link", async () => {
     const result = await discoverMcp(mcpDetection({ authorizationServerMetadataFetched: true, dcr: false, cimd: false }));
     const setup = setupFrom(result);

@@ -1,7 +1,7 @@
 /**
  * Server pages that got a new address. moved-pages.json lists, per domain, the
- * old slug and the new one. An entry belongs there only when it is clearly the
- * same server, API or command line tool.
+ * old slug and the new one. An entry belongs there only when both are clearly
+ * the same server, API or command line tool.
  */
 import moved from "../../moved-pages.json";
 

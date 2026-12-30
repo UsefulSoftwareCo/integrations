@@ -2,7 +2,7 @@
   "slug": "blooio",
   "name": "Blooio",
   "tagline": "Send and receive iMessage, SMS, RCS, and WhatsApp from any agent.",
-  "description": "Blooio is a multi-channel messaging API for iMessage, SMS, RCS, WhatsApp, and Apple Messages for Business. Its hosted MCP server exposes ~60 tools to send and receive messages, check channel/contact capabilities, and manage contacts, chats, groups, reactions, polls, and webhooks, plus a unified event feed — the same surface is available as a REST API.",
+  "description": "Blooio is a multi-channel messaging API for iMessage, SMS, RCS, WhatsApp, and Apple Messages for Business. Its hosted MCP server lets agents send and receive messages, check channel/contact capabilities, and manage contacts, chats, groups, reactions, polls, and webhooks, plus a unified event feed — the same surface is available as a REST API.",
   "domain": "blooio.com",
   "icon": "https://www.google.com/s2/favicons?domain=blooio.com&sz=64",
   "categories": [
@@ -15,7 +15,7 @@
       {
         "type": "oauth2",
         "label": "OAuth (MCP)",
-        "note": "Authorization-code flow for MCP clients like ChatGPT connectors — authorize once with your API key and the server issues a scoped access token."
+        "note": "Browser sign-in for MCP clients. The server issues a scoped access token."
       },
       {
         "type": "api_key",
@@ -23,7 +23,7 @@
         "note": "A `bl_live_…` key sent as a bearer token. Works against both the MCP endpoint and the REST API."
       }
     ],
-    "guide": "**MCP with OAuth (recommended):** point any OAuth-capable MCP client at `https://mcp.blooio.com/v4` and approve the consent screen — you authorize once with your Blooio API key and the server issues a scoped access token. This is the path ChatGPT connectors use.\n\n```bash\nclaude mcp add --transport http blooio https://mcp.blooio.com/v4\n```\n\n**API key (autonomous agents / REST):** create a key in the [Blooio dashboard](https://blooio.com/dashboard) (`bl_live_…`) and send it as a bearer token. The same key works against the MCP endpoint and the REST API directly:\n\n```bash\ncurl https://api.blooio.com/v4/me \\\n  -H \"Authorization: Bearer $BLOOIO_API_KEY\"\n```\n\nThe MCP endpoint speaks JSON-RPC over HTTP (`initialize`, `tools/list`, `tools/call`) and will list its tools without auth, but every tool call needs a key. Sending a message requires an explicit `channel_id`, so call `list_channels` first. Supply the key via an environment variable or secrets vault — never inline in committed config.",
+    "guide": "**MCP with OAuth (recommended):** point any OAuth-capable MCP client at `https://mcp.blooio.com/v4` and sign in to Blooio in the browser. The server issues a scoped access token.\n\n```bash\nclaude mcp add --transport http blooio https://mcp.blooio.com/v4\n```\n\n**API key (autonomous agents / REST):** create a key in the [Blooio dashboard](https://blooio.com/dashboard) (`bl_live_…`) and send it as a bearer token. The same key works against the MCP endpoint and the REST API directly:\n\n```bash\ncurl https://api.blooio.com/v4/me \\\n  -H \"Authorization: Bearer $BLOOIO_API_KEY\"\n```\n\nThe MCP endpoint needs a sign-in or a key for every request, also for listing its tools. Sending a message requires an explicit `channel_id`, so call `list_channels` first. Supply the key via an environment variable or secrets vault — never inline in committed config.",
     "sources": [
       {
         "title": "Blooio v4 API — OpenAPI spec (auth & endpoints)",
@@ -32,9 +32,13 @@
       {
         "title": "Blooio Docs",
         "url": "https://docs.blooio.com"
+      },
+      {
+        "title": "Blooio MCP — OAuth protected resource metadata",
+        "url": "https://mcp.blooio.com/.well-known/oauth-protected-resource"
       }
     ],
-    "generatedAt": "2026-07-02",
+    "generatedAt": "2026-12-30",
     "verified": true
   },
   "interfaces": [
@@ -45,18 +49,18 @@
       "auth": "mixed",
       "authHeader": "Authorization: Bearer {bl_live_key}",
       "docs": "https://docs.blooio.com",
-      "note": "Remote JSON-RPC over HTTP (with an SSE endpoint at /v4/sse). OAuth for MCP clients; API-key bearer for autonomous agents. tools/list is public; tool calls require a key. send_message needs an explicit channel_id.",
+      "note": "Streamable HTTP. OAuth for MCP clients, or an API key as bearer token for autonomous agents. send_message needs an explicit channel_id.",
       "origin": "vendor"
     },
     {
       "format": "openapi",
       "name": "Blooio v4 REST API",
       "endpoint": "https://api.blooio.com/v4",
-      "specUrl": "https://api.blooio.com/v4/openapi.json",
       "auth": "api_key",
       "authHeader": "Authorization: Bearer {bl_live_key}",
       "docs": "https://docs.blooio.com",
-      "origin": "vendor"
+      "origin": "vendor",
+      "spec": "https://api.blooio.com/v4/openapi.json"
     }
   ],
   "links": {

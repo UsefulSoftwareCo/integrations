@@ -15,6 +15,7 @@ import { isDenylisted } from "~/lib/catalog-denylist.ts";
 import { discoveryKvGet, pageDiscovery } from "../../../worker/discovery-doc.ts";
 import { canonicalDomain } from "~/lib/domain-aliases.ts";
 import { faviconFor, isJunkDomain, registrableDomain } from "~/lib/favicon.ts";
+import { movedPage } from "~/lib/moved-pages.ts";
 import {
   SURFACE_TYPE_LABEL,
   cliLoginFor,
@@ -43,6 +44,7 @@ const looksLikeDomain = domain.includes(".");
 // can still be in use by a different surface on the same domain.
 let surface: Surface | undefined;
 let creds: Record<string, Credential> = {};
+const pages = new Set<string>();
 
 if (looksLikeDomain && !isJunkDomain(domain) && !isDenylisted(domain) && runtime) {
   // Live discovery (KV) wins; fall back to the baseline discovery document.
@@ -50,6 +52,7 @@ if (looksLikeDomain && !isJunkDomain(domain) && !isDenylisted(domain) && runtime
   if (raw) {
     const stored = JSON.parse(raw) as { result?: DiscoverData };
     const doc = pageDiscovery(stored.result);
+    for (const s of doc?.surfaces ?? []) pages.add(s.slug);
     surface = doc?.surfaces.find((s) => s.slug === slug);
     creds = doc?.credentials ?? {};
   }
@@ -59,14 +62,22 @@ if (looksLikeDomain && !isJunkDomain(domain) && !isDenylisted(domain) && runtime
     );
     if (base.ok) {
       const baseline = pageDiscovery((await base.json()) as DiscoverData);
+      for (const s of baseline?.surfaces ?? []) pages.add(s.slug);
       surface = baseline?.surfaces.find((s) => s.slug === slug);
       if (surface && Object.keys(creds).length === 0) creds = baseline?.credentials ?? {};
     }
   }
 }
 
-// No such surface → the prerendered 404 (the adapter serves /404 from assets).
-if (!surface) return new Response(null, { status: 404 });
+if (!surface) {
+  const to = movedPage(domain, slug, (page) => pages.has(page));
+  if (to) {
+    const location = new URL(`/${encodeURIComponent(domain)}/${encodeURIComponent(to)}/`, Astro.url.origin).href;
+    return new Response(null, { status: 301, headers: { location, "cache-control": "public, max-age=86400" } });
+  }
+  // No such surface → the prerendered 404 (the adapter serves /404 from assets).
+  return new Response(null, { status: 404 });
+}
 
 const typeLabel = SURFACE_TYPE_LABEL[surface.type] ?? surface.type;
 const letter = (surface.name[0] ?? "?").toUpperCase();

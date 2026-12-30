@@ -11,14 +11,17 @@
  * for it: the public route forwards nothing but its own host's /mcp.
  */
 import { applyToLedger, isLedgerRequest, type LedgerStorage } from "./mapping-budget.ts";
+import { wireOwnSite } from "./own-site.ts";
 import { mcpHandler } from "./registry.ts";
+import type { Env } from "./env.ts";
 
 export class McpDurableObject {
   readonly #storage: LedgerStorage;
   #lastEntry: Promise<unknown> = Promise.resolve();
 
-  constructor(state: { storage: LedgerStorage }, _env: unknown) {
+  constructor(state: { storage: LedgerStorage }, env: Env) {
     this.#storage = state.storage;
+    wireOwnSite(env);
   }
 
   async fetch(request: Request): Promise<Response> {

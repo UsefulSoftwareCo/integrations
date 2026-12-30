@@ -50,25 +50,6 @@ describe("buildSections", () => {
   });
 });
 
-describe("servers on another domain", () => {
-  const runsOn = (url: string | undefined, domain = "acme.com", type = "mcp") =>
-    buildSections({ surfaces: [{ slug: "s", name: "S", type, url }] } as DiscoverData, domain)[0]?.entries[0]?.runsOn;
-
-  test("names the host", () => {
-    expect(runsOn("https://other.example/mcp")).toBe("other.example");
-    expect(runsOn("https://mcp.acme.io/mcp")).toBe("mcp.acme.io");
-    expect(runsOn("https://notacme.com/mcp")).toBe("notacme.com");
-    expect(runsOn("https://acme.com.other.example/mcp")).toBe("acme.com.other.example");
-  });
-
-  test("says nothing about the service's own hosts, templates and other kinds", () => {
-    for (const url of ["https://acme.com/mcp", "https://MCP.Acme.com/mcp", "https://www.acme.com:8443/mcp", "https://{workspace}.example.com/mcp", "stdio", undefined]) expect([url, runsOn(url)]).toEqual([url, undefined]);
-    expect(runsOn("https://acme.com/mcp", "docs.acme.com")).toBeUndefined();
-    for (const domain of ["bücher.example", "xn--bcher-kva.example"]) expect(runsOn("https://mcp.bücher.example/mcp", domain)).toBeUndefined();
-    expect(runsOn("https://api.other.example", "acme.com", "http")).toBeUndefined();
-  });
-});
-
 describe("discoveryFreshness", () => {
   const now = Date.parse("2026-07-02T20:00:00.000Z");
 

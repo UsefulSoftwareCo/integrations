@@ -11,7 +11,7 @@ const storage = () => {
   return { get: async <T>(key: string) => rows.get(key) as T | undefined, put: async (key: string, value: unknown) => void rows.set(key, value) };
 };
 const envWith = (limit: string): Pick<Env, "MCP" | "MAPPING_DAILY_USD"> => {
-  const ledger = new McpDurableObject({ storage: storage() }, {});
+  const ledger = new McpDurableObject({ storage: storage() }, {} as Env);
   return { MAPPING_DAILY_USD: limit, MCP: { idFromName: (name) => name, get: () => ({ fetch: (request) => ledger.fetch(request) }) } };
 };
 const originalFetch = globalThis.fetch;

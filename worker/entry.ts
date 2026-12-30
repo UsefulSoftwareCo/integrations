@@ -34,11 +34,12 @@ import {
 import { discoveryHealth, recordRun } from "./discovery-health.ts";
 import { dailyBudget } from "./mapping-budget.ts";
 import { openAiChat } from "./openai.ts";
+import { mcpServer, wellKnownDocument, wireOwnSite } from "./own-site.ts";
 import { contextWeb, naiveWeb } from "../src/lib/contextdev.ts";
 import { isDenylisted } from "../src/lib/catalog-denylist.ts";
 import { DOMAIN_ALIASES, canonicalDomain } from "../src/lib/domain-aliases.ts";
 import { isJunkDomain, logoHost, registrableDomain } from "../src/lib/favicon.ts";
-import { renderOgPng, type OgFonts, type OgImageData } from "../src/lib/og.tsx";
+import { renderOgPng, type OgFonts, type OgImageData, type OgInput } from "../src/lib/og.tsx";
 import type { Surface } from "../src/lib/surface-view.ts";
 import type { Credential } from "../src/lib/surface-view.ts";
 import { DiscoveryFailure } from "../src/lib/discover.ts";
@@ -47,7 +48,7 @@ import { McpDurableObject } from "./mcp-do.ts";
 
 // Bump when detect/discover output shape or logic changes, so the edge Cache API
 // (which survives deploys) stops serving results produced by the old code.
-const CACHE_VERSION = "23"; // 23: failed discovery runs are no longer results
+const CACHE_VERSION = "24"; // 24: the site can read its own documents and logos
 const API_JSON_CACHE_VERSION = "1";
 
 // The discovery-loop model. gpt-5.4 drives the agentic tool-calling loop
@@ -130,11 +131,42 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function faviconData(origin: string, domain: string): Promise<OgImageData | null> {
-  const res = await fetch(`${origin}/logo/${encodeURIComponent(domain)}?sz=128`).catch(() => null);
-  const contentType = res?.headers.get("content-type") ?? "";
-  if (!res?.ok || !contentType.toLowerCase().startsWith("image/")) return null;
-  const bytes = new Uint8Array(await res.arrayBuffer());
+const LOGO_TIMEOUT_MS = 5000;
+
+/** A domain's logo from context.dev Logo Link, falling back to Google's favicon
+ * service when the client id is missing or the upstream errors. Null when
+ * neither has one. */
+async function fetchLogo(env: Env, domain: string, size: number, theme: string | null = null): Promise<Response | null> {
+  const isImage = (r: Response | null): r is Response =>
+    !!r?.ok && (r.headers.get("content-type") ?? "").toLowerCase().startsWith("image/");
+  if (env.CONTEXT_DEV_LOGO_CLIENT_ID) {
+    const logoLink = new URL("https://logos.context.dev/");
+    logoLink.searchParams.set("publicClientId", env.CONTEXT_DEV_LOGO_CLIENT_ID);
+    logoLink.searchParams.set("domain", domain);
+    if (theme === "light" || theme === "dark") logoLink.searchParams.set("theme", theme);
+    const logo = await fetch(logoLink, {
+      // Access to the client id is referrer-restricted; identify as the site.
+      headers: { referer: "https://integrations.sh/" },
+      // Logo Link serves originals (2048px PNGs for some brands) — have
+      // Cloudflare downscale to the requested size. Ignored (originals pass
+      // through) when the zone doesn't have Image Resizing.
+      cf: { image: { width: size, height: size, fit: "scale-down" } },
+      signal: AbortSignal.timeout(LOGO_TIMEOUT_MS),
+    } as RequestInit).catch(() => null);
+    if (isImage(logo)) return logo;
+  }
+  const favicon = await fetch(`https://www.google.com/s2/favicons?domain=${domain}&sz=${size}`, {
+    signal: AbortSignal.timeout(LOGO_TIMEOUT_MS),
+  }).catch(() => null);
+  return isImage(favicon) ? favicon : null;
+}
+
+async function faviconData(env: Env, domain: string): Promise<OgImageData | null> {
+  const res = await fetchLogo(env, domain, 128);
+  if (!res) return null;
+  const contentType = res.headers.get("content-type")!;
+  const bytes = await res.arrayBuffer().then((buffer) => new Uint8Array(buffer), () => null);
+  if (!bytes) return null;
   return { contentType, dataUri: `data:${contentType};base64,${bytesToBase64(bytes)}` };
 }
 
@@ -173,19 +205,28 @@ async function ogResponse(request: Request, env: Env, ctx: ExecutionContext, cac
     const doc = await discoveryDoc(env, url.origin, domain);
     if (!doc || !Array.isArray(doc.surfaces)) return null;
 
-    const favicon = await faviconData(url.origin, domain);
+    // A logo the renderer can't read must not cost the whole card.
+    const render = (card: (favicon: OgImageData | null) => OgInput) =>
+      faviconData(env, domain).then((favicon) =>
+        renderOgPng(card(favicon), fonts, ogRuntime).catch((error) => {
+          if (!favicon) throw error;
+          return renderOgPng(card(null), fonts, ogRuntime);
+        }),
+      );
     const slug = match[2] ? decodeURIComponent(match[2]) : "";
     if (!slug) {
-      return renderOgPng({ kind: "domain", domain, doc, favicon }, fonts, ogRuntime);
+      return render((favicon) => ({ kind: "domain", domain, doc, favicon }));
     }
 
     const surface = doc.surfaces.find((s) => s.slug === slug);
     if (!surface) return null;
-    return renderOgPng(
-      { kind: "surface", domain, surface, credentials: (doc.credentials ?? {}) as Record<string, Credential>, favicon },
-      fonts,
-      ogRuntime,
-    );
+    return render((favicon) => ({
+      kind: "surface",
+      domain,
+      surface,
+      credentials: (doc.credentials ?? {}) as Record<string, Credential>,
+      favicon,
+    }));
   };
 
   const body = await png();
@@ -417,6 +458,7 @@ async function handleRequest(
     const aliasRedirect = aliasDomainRedirect(request, url);
     if (aliasRedirect) return aliasRedirect;
     wireAi(env);
+    wireOwnSite(env);
 
     // First-party analytics proxy — posthog-js points api_host here (see
     // src/lib/analytics.ts), so ingestion is same-origin and survives tracker
@@ -435,12 +477,11 @@ async function handleRequest(
       return fetch(new Request(target, { method: request.method, headers, body: request.body, redirect: "follow" }));
     }
 
-    // MCP server — point Claude/Cursor at /mcp. Routed through a single Durable
-    // Object so the session map persists across stateless Worker requests.
+    // MCP server — point Claude/Cursor at /mcp.
     if (url.pathname === "/mcp") {
       const mcpMeta = await mcpRequestMeta(request);
       track(env, ctx, request, "mcp_request", mcpMeta);
-      return env.MCP.get(env.MCP.idFromName("mcp")).fetch(request);
+      return mcpServer(request, env);
     }
 
     if (url.pathname === "/healthz" && request.method === "GET") {
@@ -471,12 +512,10 @@ async function handleRequest(
     };
 
     // Logo proxy — the single logo source for executor clients (and anything
-    // else): /logo/{domain}?theme=light|dark&sz=64. Proxies context.dev Logo
-    // Link, falling back to Google's favicon service when the client id is
-    // missing or the upstream errors. Logo Link's terms forbid persisting
-    // images in our own storage but explicitly allow header-driven browser/CDN
-    // caching, so this uses the edge Cache API with a TTL matching the
-    // upstream's own 24h Cache-Control — no KV/R2.
+    // else): /logo/{domain}?theme=light|dark&sz=64. Logo Link's
+    // terms forbid persisting images in our own storage but explicitly allow
+    // header-driven browser/CDN caching, so this uses the edge Cache API with a
+    // TTL matching the upstream's own 24h Cache-Control — no KV/R2.
     const logoMatch = /^\/logo\/([^/]+)\/?$/.exec(url.pathname);
     if (logoMatch) {
       const domain = logoHost(decodeURIComponent(logoMatch[1]).trim().toLowerCase());
@@ -497,34 +536,13 @@ async function handleRequest(
       const cached = await cache.match(cacheKey);
       if (cached) return cached;
 
-      const isImage = (r: Response) =>
-        r.ok && (r.headers.get("content-type") ?? "").toLowerCase().startsWith("image/");
-      let upstream: Response | null = null;
-      if (env.CONTEXT_DEV_LOGO_CLIENT_ID) {
-        const logoLink = new URL("https://logos.context.dev/");
-        logoLink.searchParams.set("publicClientId", env.CONTEXT_DEV_LOGO_CLIENT_ID);
-        logoLink.searchParams.set("domain", domain);
-        if (theme === "light" || theme === "dark") logoLink.searchParams.set("theme", theme);
-        upstream = await fetch(logoLink, {
-          // Access to the client id is referrer-restricted; identify as the site.
-          headers: { referer: "https://integrations.sh/" },
-          // Logo Link serves originals (2048px PNGs for some brands) — have
-          // Cloudflare downscale to the requested size. Ignored (originals pass
-          // through) when the zone doesn't have Image Resizing.
-          cf: { image: { width: size, height: size, fit: "scale-down" } },
-        } as RequestInit).catch(() => null);
-      }
-      if (!upstream || !isImage(upstream)) {
-        upstream = await fetch(
-          `https://www.google.com/s2/favicons?domain=${domain}&sz=${size}`,
-        ).catch(() => null);
-      }
+      const upstream = await fetchLogo(env, domain, size, theme);
       // A LOGO ENDPOINT MUST RETURN A LOGO. Clients put this URL in an <img>;
       // a JSON 404 renders as a broken image, and since the failure is silent
       // to onError-less callers it reads as "the icon system is broken" rather
       // than "this brand has no mark on file". A letter placeholder is a
       // truthful answer to "show me something for this domain".
-      if (!upstream || !isImage(upstream)) {
+      if (!upstream) {
         const placeholder = letterLogo(domain, size);
         ctx.waitUntil(cache.put(cacheKey, placeholder.clone()));
         return placeholder;
@@ -560,28 +578,8 @@ async function handleRequest(
     if (url.pathname === "/own-your-page" || url.pathname === "/own-your-page/") {
       return Response.redirect(new URL("/publishing/", url.origin).toString(), 301);
     }
-    // Our own well-known documents — served from the Worker because the assets
-    // layer skips dotfile paths. Content lives in public/.well-known/ for
-    // provenance; these routes mirror it.
-    if (["/.well-known/integrations.json", "/.well-known/mcp/server-card.json"].includes(url.pathname)) {
-      const res = await env.ASSETS.fetch(url.origin + url.pathname);
-      if (res.ok) return res;
-      return json({ error: "not found" }, 404);
-    }
-    if (url.pathname === "/.well-known/api-catalog") {
-      return json(
-        {
-          linkset: [{
-            anchor: "https://integrations.sh",
-            "service-desc": [{ href: "https://integrations.sh/openapi.json", type: "application/openapi+json" }],
-            "service-doc": [{ href: "https://integrations.sh" }],
-            item: [{ href: "https://integrations.sh/mcp", type: "application/json" }],
-          }],
-        },
-        200,
-        { "cache-control": "public, max-age=86400" },
-      );
-    }
+    const wellKnown = await wellKnownDocument(url, env);
+    if (wellKnown) return wellKnown;
 
     // Stored discovery — the durable KV result for a domain, written on the
     // last completion. The domain page reads this at render/mount and uses it

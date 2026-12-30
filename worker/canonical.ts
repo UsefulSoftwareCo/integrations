@@ -1,5 +1,8 @@
 const CANONICAL_HOST = "integrations.sh";
 
+/** Every host whose requests arrive at this Worker (wrangler.jsonc `routes`). */
+export const OWN_HOSTS: ReadonlySet<string> = new Set([CANONICAL_HOST, `www.${CANONICAL_HOST}`]);
+
 /**
  * 301 non-canonical hosts (www.*, *.workers.dev, etc.) to https://integrations.sh.
  * Returns a redirect Response, or null when the request should proceed.

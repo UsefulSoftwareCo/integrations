@@ -181,9 +181,21 @@ export function createPublicFetch(connect: Connect, resolve: Resolve = resolveHo
   };
 }
 
+/** The site this code runs as. It answers for its own documents itself. */
+export interface OwnSite {
+  hosts: ReadonlySet<string>;
+  answer: (request: Request) => Promise<Response>;
+}
+let ownSite: OwnSite | null = null;
+export const setOwnSite = (site: OwnSite | null): void => {
+  ownSite = site;
+};
+
 /** For the Worker, whose runtime opens the connection and offers no way to
  *  choose the address. */
-export const publicFetch: FetchLike = createPublicFetch((url, init) => fetch(url, init));
+export const publicFetch: FetchLike = createPublicFetch((url, init) =>
+  ownSite?.hosts.has(url.host) ? ownSite.answer(new Request(url, init)) : fetch(url, init),
+);
 
 /** For Bun scripts: connect to the very address that was validated, so a DNS
  *  answer that changes in between cannot move the request elsewhere. The

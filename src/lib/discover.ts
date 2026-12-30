@@ -481,7 +481,7 @@ export async function discover(
     // Deterministically probe MCP servers the model discovered at hosts detect's
     // domain-scoped probes never reached (e.g. mcp.api.gusto.com/anthropic), so
     // merge() gets a real DCR/CIMD signal instead of trusting the model's prose.
-    const known = new Set((detect.mcp ?? []).map((m) => m.url));
+    const known = new Set((detect.mcp ?? []).flatMap((m) => [m.url, ...(m.alternates ?? [])]));
     const extra = surfaces.filter((s) => s.type === "mcp" && s.url && !known.has(s.url));
     if (extra.length) {
       const probed = await Promise.all(
@@ -998,7 +998,8 @@ function merge(r: DiscoveryResult, detect: DetectionResult, emit?: Emit): Discov
   // doesn't contradict that. A sign-in already recorded for the surface stays.
   const bindMcpApiKey = (surface: Surface, apiKey: ApiKeyClaim): void => {
     if (surface.auth.status === "required") return;
-    const keys = Object.entries(r.credentials).filter(([, c]) => (c.type === "api_key" || c.type === "bearer") && !isOauthCred(c));
+    const used = idsUsedElsewhere(surface);
+    const keys = Object.entries(r.credentials).filter(([id, c]) => !used.has(id) && (c.type === "api_key" || c.type === "bearer") && !isOauthCred(c));
     let id = keys.length === 1 ? keys[0][0] : "mcp_api_key";
     if (keys.length !== 1) {
       for (let n = 2; r.credentials[id]; n++) id = `mcp_api_key-${n}`;
@@ -1018,8 +1019,11 @@ function merge(r: DiscoveryResult, detect: DetectionResult, emit?: Emit): Discov
 
   // Detected MCP servers — authoritative.
   for (const mcp of detect.mcp ?? []) {
-    const existing = r.surfaces.find((s) => s.type === "mcp" && s.url === mcp.url);
+    const existing =
+      r.surfaces.find((s) => s.type === "mcp" && s.url === mcp.url) ??
+      r.surfaces.find((s) => s.type === "mcp" && !!s.url && mcp.alternates?.includes(s.url));
     if (existing) {
+      existing.url = mcp.url;
       existing.basis = { via: "detected", signal: "mcp:initialize", verifiedAt };
       if (mcp.dcr || mcp.cimd) bindMcpSelfOnboard(existing, mcp);
       else if (mcp.apiKey) bindMcpApiKey(existing, mcp.apiKey);

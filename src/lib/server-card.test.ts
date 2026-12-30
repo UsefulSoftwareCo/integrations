@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { detect } from "./detect.ts";
+import { detect, type McpDetection } from "./detect.ts";
 import { discover, type ChatFn, type WebBackend } from "./discover.ts";
 import { readServerCard } from "./server-card.ts";
 
@@ -11,8 +11,12 @@ test("finds the address in every published layout", () => {
   expect(read({ url: "https://acme.com/mcp" })).toMatchObject({ url: "https://acme.com/mcp", documented: true, alternates: [] });
   expect(read({ transport: { type: "streamable-http", endpoint: "/mcp" } })).toMatchObject({ url: "https://acme.com/mcp", documented: false });
   expect(read({ transport: { url: "https://mcp.acme.com/mcp", fallbackUrl: "https://acme.com/mcp" } })).toMatchObject({ url: "https://mcp.acme.com/mcp", alternates: ["https://acme.com/mcp"] });
-  expect(read({ remotes: [{ type: "streamable-http", url: "https://mcp.acme.com" }] })?.url).toBe("https://mcp.acme.com");
-  for (const doc of [null, [], {}, { url: 5 }, { url: "javascript:alert(1)" }, { remotes: [{ url: "https://{workspace}/mcp" }] }]) expect(read(doc)).toBeUndefined();
+  for (const doc of [
+    { remotes: [{ url: "https://mcp.acme.com" }] }, { transports: [{ endpoint: "https://mcp.acme.com" }] }, { endpoints: [{ url: "https://mcp.acme.com" }] },
+    { servers: [{ url: "https://mcp.acme.com" }] }, { serverUrl: "https://mcp.acme.com" }, { endpoint: "https://mcp.acme.com" },
+  ]) expect([doc, read(doc)?.url]).toEqual([doc, "https://mcp.acme.com"]);
+  expect(read({ remotes: [{ url: "https://a.acme.com" }, { url: "https://b.acme.com" }] })).toMatchObject({ url: "https://a.acme.com", alternates: [], others: ["https://b.acme.com"] });
+  for (const doc of [null, [], {}, { url: 5 }, { url: "javascript:alert(1)" }, { url: "https://user:secret@acme.com/mcp" }, { url: "https://acme.com/mcp\nmore text" }, { remotes: [{ url: "https://{workspace}/mcp" }] }]) expect(read(doc)).toBeUndefined();
 });
 
 test("reads an API key the card asks for", () => {
@@ -27,7 +31,7 @@ test("reads an API key the card asks for", () => {
 test("claims no API key when the card offers OAuth or calls the key optional", () => {
   for (const auth of [
     undefined, "bearer", { type: "none" }, { type: "oauth2" }, { required: false, schemes: ["bearer"] }, { schemes: ["bearer", "oauth2"] }, { schemes: [] },
-    { type: "bearer", description: "OAuth 2.1 access token" }, { type: "bearer", oauth: { authorization_server: "https://acme.com" } },
+    { type: "bearer", description: "OAuth 2.1 access token" }, { type: "apiKey", description: "OAuth 2.1 is the default" }, { type: "apiKey", alternatives: [{ type: "oauth2" }] }, { type: "bearer", oauth: { authorization_server: "https://acme.com" } },
   ]) expect([auth, key(auth)]).toEqual([auth, undefined]);
 });
 
@@ -53,8 +57,11 @@ test("lists one server once, at the address its card names", async () => {
   const both = await detect("acme.com", site(cardAt(card), ["https://mcp.acme.com/v1", "https://acme.com/mcp"]));
   expect(both.mcp.map((m) => [m.url, m.source, m.auth, m.apiKey?.type])).toEqual([["https://mcp.acme.com/v1", "server-card", "none", "api_key"]]);
   const fallback = await detect("acme.com", site(cardAt(card), ["https://acme.com/mcp"]));
-  expect(fallback.mcp.map((m) => [m.url, m.source, m.apiKey?.type])).toEqual([["https://acme.com/mcp", "probe", "api_key"]]);
+  expect(fallback.mcp.map((m) => [m.url, m.source, m.apiKey?.type])).toEqual([["https://acme.com/mcp", "server-card", "api_key"]]);
   expect((await detect("acme.com", site(cardAt(card), []))).mcp).toEqual([]);
+  const two = cardAt({ remotes: [{ url: "https://a.acme.com" }, { url: "https://b.acme.com" }] });
+  expect((await detect("acme.com", site(two, ["https://a.acme.com", "https://b.acme.com"]))).mcp.map((m) => m.url)).toEqual(["https://a.acme.com"]);
+  expect((await detect("acme.com", site(two, ["https://b.acme.com"]))).mcp.map((m) => m.url)).toEqual(["https://b.acme.com"]);
   expect((await detect("acme.com", site(cardAt({ url: "https://acme.com/other" }), []))).mcp.map((m) => m.url)).toEqual(["https://acme.com/other"]);
 });
 
@@ -78,13 +85,28 @@ test("shows the API key on the page although the server lists its tools openly",
 
 test("prefers self-registering OAuth, then the stated key", async () => {
   const url = "https://acme.com/mcp";
-  const mcp = { url, source: "server-card", apiKey: { type: "bearer", headers: [{ headerName: "Authorization", scheme: "Bearer" }] } } as const;
+  const mcp: McpDetection = { url, source: "server-card", apiKey: { type: "bearer", headers: [{ headerName: "Authorization", scheme: "Bearer" }] } };
   const page = async (extra: object, calls: Array<[string, Record<string, unknown>]> = []) =>
     (await discover("acme.com", { domain: "acme.com", found: [], probed: [], errors: [], mcp: [{ ...mcp, ...extra }] }, says([...calls, ["finish", { summary: "s", description: "d" }]]), web))?.surfaces[0].auth;
   const signal = async (extra: object) => { const auth = await page(extra); return auth?.status === "required" ? auth.entries.map((e) => e.basis.via === "detected" && e.basis.signal) : auth; };
   expect(await signal({ auth: "oauth2", authorizationServerMetadataFetched: true, dcr: true })).toEqual(["oauth-dynamic-client-registration"]);
   expect(await signal({ auth: "oauth2", authorizationServer: "https://acme.com", authorizationServerMetadataFetched: true, dcr: false, cimd: false })).toEqual(["mcp-server-card"]);
   expect(await signal({ auth: "oauth2" })).toEqual(["mcp-server-card"]);
+});
+
+test("lists a server once when it was recorded at its other address, and leaves other keys alone", async () => {
+  const [url, other] = ["https://mcp.acme.com/v1", "https://acme.com/mcp"];
+  const detected = await detect("acme.com", site(cardAt({ transport: { url, fallbackUrl: other }, authentication: { type: "apiKey", headers: ["X-API-Key"] } }), [url, other]));
+  const page = await discover("acme.com", detected, says([
+    ["record_credential", { id: "rest_key", type: "api_key", label: "REST key", setup: "Get it." }],
+    ["record_surface", { name: "Acme API", type: "http", url: "https://api.acme.com", authStatus: "required", auth: [{ use: [{ id: "rest_key", mechanics: { source: "http", in: "header", headerName: "X-Rest" } }] }] }],
+    ["record_surface", { name: "Acme MCP", type: "mcp", url: other, authStatus: "none" }],
+    ["finish", { summary: "s", description: "d" }],
+  ]), web);
+  expect(page?.surfaces.map((s) => [s.type, s.name, s.url, s.auth.status === "required" && s.auth.entries.map((e) => e.use[0].id)])).toEqual([
+    ["http", "Acme API", "https://api.acme.com", ["rest_key"]],
+    ["mcp", "Acme MCP", url, ["mcp_api_key"]],
+  ]);
 });
 
 test("prefers the owner's own summary to a generic line", async () => {

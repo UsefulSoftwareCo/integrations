@@ -3,9 +3,9 @@
  * server answers, and whether the owner says it needs an API key.
  *
  * Published cards follow several drafts of the format. The address is in `url`,
- * in `transport.url` or `transport.endpoint`, or in the registry's `remotes[]`;
- * a key is described in `authentication` or as a required secret header of a
- * remote.
+ * `serverUrl` or `endpoint`, in `transport`, or in a list such as the registry's
+ * `remotes[]`; a key is described in `authentication` or as a required secret
+ * header of a remote.
  */
 
 /** One header that carries the key. Several are alternatives. */
@@ -24,6 +24,8 @@ export interface ServerCard {
   documented: boolean;
   /** Other addresses of the same server. */
   alternates: string[];
+  /** Further servers the card lists. */
+  others: string[];
   apiKey?: ApiKeyClaim;
 }
 
@@ -32,6 +34,7 @@ const isObject = (value: unknown): value is Json => typeof value === "object" &&
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : value === undefined ? [] : [value]);
 const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
 const MAX_HEADERS = 3;
+const MAX_ADDRESS = 500;
 
 const isKeyWord = (word: string): boolean => /^(api[-_ ]?key|bearer)$/i.test(word);
 
@@ -52,10 +55,8 @@ function authenticationClaim(auth: unknown): ApiKeyClaim | undefined {
   if (!isObject(auth) || auth.required === false) return undefined;
   const words = [...list(auth.type), ...list(auth.schemes), ...list(auth.methods)].filter((word): word is string => typeof word === "string");
   if (!words.length || !words.every(isKeyWord)) return undefined;
-  if (Object.keys(auth).some((key) => /oauth|authorization_?server|resource_?metadata/i.test(key))) return undefined;
+  if (/oauth|authorization_?server|resource_?metadata/i.test(JSON.stringify(auth))) return undefined;
   const bearer = words.every((word) => /^bearer$/i.test(word));
-  // "Bearer" is also how an OAuth access token is sent.
-  if (bearer && /oauth/i.test(JSON.stringify(auth))) return undefined;
   const scheme = bearer || (typeof auth.scheme === "string" && /^bearer$/i.test(auth.scheme)) ? "Bearer" : undefined;
   const names = [...list(auth.header), ...list(auth.headers), ...(auth.in === "header" ? list(auth.name) : [])];
   return claim(words, names.flatMap((name) => header(name, String(name).toLowerCase() === "authorization" ? scheme : undefined)));
@@ -75,23 +76,26 @@ export function readServerCard(doc: unknown, cardUrl: string): ServerCard | unde
   if (!isObject(doc)) return undefined;
   const address = (value: unknown): string | undefined => {
     // A template such as https://{workspace}/mcp is not an address.
-    if (typeof value !== "string" || !value.trim() || /[{}]/.test(value)) return undefined;
+    if (typeof value !== "string" || !value || value.length > MAX_ADDRESS || /[\s{}<>`]/.test(value)) return undefined;
     try {
-      const absolute = /^https?:\/\//i.test(value) ? (new URL(value), value) : new URL(value, cardUrl).toString();
-      return /^https?:/i.test(absolute) ? absolute : undefined;
+      const url = new URL(value, cardUrl);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password) return undefined;
+      return /^https?:\/\//i.test(value) ? value : url.toString();
     } catch {
       return undefined;
     }
   };
   const transport = isObject(doc.transport) ? doc.transport : {};
   const remotes = list(doc.remotes).filter(isObject);
-  const main = [doc.url, transport.url, transport.endpoint].map(address).find(Boolean);
-  const url = main ?? address(remotes[0]?.url);
+  const listed = [doc.transports, doc.endpoints, doc.servers].flatMap(list).filter(isObject);
+  const known = (values: unknown[]) => [...new Set(values.map(address).filter((value): value is string => !!value))];
+  const single = known([doc.url, transport.url, transport.endpoint, doc.serverUrl, doc.endpoint]);
+  const several = known([...remotes, ...listed].flatMap((entry) => [entry.url, entry.endpoint]));
+  const url = single[0] ?? several[0];
   if (!url) return undefined;
-  const alternates = [transport.url, transport.endpoint, transport.fallbackUrl, transport.alternateEndpoint]
-    .map(address)
-    .filter((other): other is string => !!other && other !== url);
+  const alternates = known([...single, transport.fallbackUrl, transport.alternateEndpoint]).filter((other) => other !== url);
+  const others = several.filter((other) => other !== url && !alternates.includes(other));
   const remote = remotes.find((r) => address(r.url) === url);
   const apiKey = authenticationClaim(doc.authentication) ?? (doc.authentication === undefined && remote ? remoteClaim(remote) : undefined);
-  return { url, documented: address(doc.url) !== undefined, alternates, ...(apiKey ? { apiKey } : {}) };
+  return { url, documented: address(doc.url) !== undefined, alternates, others, ...(apiKey ? { apiKey } : {}) };
 }

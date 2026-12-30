@@ -160,7 +160,7 @@ Rules:
 integrations.sh reads these alongside integrations.json — publish every one my product qualifies for:
 
 - OpenAPI: if my product has an HTTP API and an OpenAPI/Swagger spec exists (or can be generated from the code), serve it at /openapi.json (integrations.sh also probes /swagger.json, /api/openapi.json, /v1/openapi.json, /api/schema/ — /openapi.json is the canonical one). Serve as application/json, publicly cacheable. If a spec route already exists, just make sure one of those paths resolves to it.
-- MCP server card: if my product ships an MCP server, serve /.well-known/mcp/server-card.json with at least { "url": "<mcp connect endpoint>" } and, if the server needs auth, "authentication": { "type": "oauth2", "authorization_server"?: "<as url>" }. application/json, publicly cacheable.
+- MCP server card: if my product ships an MCP server, serve /.well-known/mcp/server-card.json with at least { "url": "<mcp connect endpoint>" } and, if the server needs auth, "authentication": { "type": "oauth2", "authorization_server"?: "<as url>" }, or for an API key { "type": "api_key", "header": "<header name>" }. application/json, publicly cacheable.
 - llms.txt: if my docs have a good plain-language overview, serve /llms.txt summarizing the product and linking the key docs pages.
 - api-catalog (RFC 9727): if I publish more than one API surface, serve /.well-known/api-catalog as a linkset pointing at my API base URLs, OpenAPI docs, and MCP endpoints.
 - OAuth protected resource (RFC 9728): if my API or MCP endpoint is protected by OAuth, serve /.well-known/oauth-protected-resource with the resource id and authorization server(s).
@@ -187,7 +187,8 @@ const promptExisting = `You are working inside my product's repository. I alread
 
 2. If I ship an MCP server, serve /.well-known/mcp/server-card.json with at least:
    { "url": "<my MCP connect endpoint>", "authentication"?: { "type": "oauth2", "authorization_server"?: "<as url>" } }
-   as application/json, publicly cacheable. Fill "authentication" only if the server needs it; derive the values from the repo.
+   For an API key instead of OAuth: "authentication": { "type": "api_key", "header": "<header name>" }.
+   Serve it as application/json, publicly cacheable. Fill "authentication" only if the server needs it; derive the values from the repo.
 
 3. Print curl commands to verify each path resolves on my live domain with a JSON content-type. Then tell me to open https://integrations.sh/MY_DOMAIN/ and click "Map integration surface".
 

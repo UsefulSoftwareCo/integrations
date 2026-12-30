@@ -40,6 +40,7 @@ import { isDenylisted } from "../src/lib/catalog-denylist.ts";
 import { DOMAIN_ALIASES, canonicalDomain } from "../src/lib/domain-aliases.ts";
 import { isJunkDomain, logoHost, registrableDomain } from "../src/lib/favicon.ts";
 import { renderOgPng, type OgFonts, type OgImageData, type OgInput } from "../src/lib/og.tsx";
+import { domainFromUrlPath } from "../src/lib/domain-input.ts";
 import type { Surface } from "../src/lib/surface-view.ts";
 import type { Credential } from "../src/lib/surface-view.ts";
 import { DiscoveryFailure } from "../src/lib/discover.ts";
@@ -48,7 +49,7 @@ import { McpDurableObject } from "./mcp-do.ts";
 
 // Bump when detect/discover output shape or logic changes, so the edge Cache API
 // (which survives deploys) stops serving results produced by the old code.
-const CACHE_VERSION = "24"; // 24: the site can read its own documents and logos
+const CACHE_VERSION = "25"; // 25: server cards are read in every published layout
 const API_JSON_CACHE_VERSION = "1";
 
 // The discovery-loop model. gpt-5.4 drives the agentic tool-calling loop
@@ -455,6 +456,12 @@ async function handleRequest(
     // (except /healthz, which monitors may hit on any host).
     const canonical = canonicalRedirect(request);
     if (canonical) return canonical;
+    const urlDomain = domainFromUrlPath(url.pathname);
+    if (urlDomain && (request.method === "GET" || request.method === "HEAD")) {
+      const target = new URL(url);
+      target.pathname = `/${encodeURIComponent(canonicalDomain(urlDomain))}/`;
+      return Response.redirect(target.toString(), 301);
+    }
     const aliasRedirect = aliasDomainRedirect(request, url);
     if (aliasRedirect) return aliasRedirect;
     wireAi(env);

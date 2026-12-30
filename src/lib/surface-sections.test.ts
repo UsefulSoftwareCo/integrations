@@ -64,6 +64,7 @@ describe("servers on another domain", () => {
   test("says nothing about the service's own hosts, templates and other kinds", () => {
     for (const url of ["https://acme.com/mcp", "https://MCP.Acme.com/mcp", "https://www.acme.com:8443/mcp", "https://{workspace}.example.com/mcp", "stdio", undefined]) expect([url, runsOn(url)]).toEqual([url, undefined]);
     expect(runsOn("https://acme.com/mcp", "docs.acme.com")).toBeUndefined();
+    for (const domain of ["bücher.example", "xn--bcher-kva.example"]) expect(runsOn("https://mcp.bücher.example/mcp", domain)).toBeUndefined();
     expect(runsOn("https://api.other.example", "acme.com", "http")).toBeUndefined();
   });
 });

@@ -13,6 +13,21 @@ const ibmBasis = { via: "discovered", evidence: [ibmRest.docs] } as const;
 // Only opt in interfaces with verified locators, stable page slugs and complete
 // credential bindings. The search catalog alone doesn't carry all three.
 const verified = new Map<string, DiscoveryResult>([
+  ["mozilla.org", {
+    version: 3,
+    domain: "mozilla.org",
+    description: "Mozilla is the organization behind Firefox, MDN Web Docs, and related open web tooling and documentation.",
+    summary: "Mozilla runs a public, experimental MCP server for MDN Web Docs. It needs no sign-in, and Mozilla says it may be withdrawn at any time.",
+    credentials: {},
+    surfaces: [
+      {
+        type: "mcp", name: "MDN MCP server", slug: "mdn-mcp-server", url: "https://mcp.mdn.mozilla.net/", docs: "https://developer.mozilla.org/en-US/mcp",
+        transports: ["streamable-http"],
+        basis: { via: "discovered", evidence: ["https://developer.mozilla.org/en-US/mcp"] },
+        auth: { status: "none", basis: { via: "discovered", evidence: ["https://developer.mozilla.org/en-US/mcp"] } },
+      },
+    ],
+  }],
   [featurebase.domain, {
     version: 3,
     domain: featurebase.domain,

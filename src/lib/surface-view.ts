@@ -62,7 +62,7 @@ export function hostOf(url?: string): string {
 export function otherHost(surface: Pick<Surface, "type" | "url">, ownDomain: string | undefined): string | undefined {
   if (!ownDomain || surface.type !== "mcp" || !surface.url || !/^https?:\/\//i.test(surface.url)) return undefined;
   // URL() gives both names the same spelling, also with non-ASCII letters.
-  const nameOf = (url: string) => hostOf(url).replace(/:\d+$/, "").toLowerCase();
+  const nameOf = (url: string) => hostOf(url).replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
   const host = nameOf(surface.url);
   const own = nameOf(`https://${ownDomain}`);
   // A template such as https://{workspace}.example.com is not a host.

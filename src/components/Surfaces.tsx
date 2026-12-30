@@ -113,6 +113,7 @@ function EntryRow({ e }: { e: SurfaceEntry }) {
           <span className="disc-ename disc-ename-static">{e.name}</span>
         )}
         {e.surface && <Prov p={e.surface.basis} />}
+        {e.runsOn && <span className="disc-runs-on">runs on {e.runsOn}</span>}
         {e.meta && <span className="disc-emeta">{e.meta}</span>}
       </div>
     </li>
@@ -148,9 +149,12 @@ function normalizeStoredDiscovery(stored: StoredDiscoveryEnvelope): DiscoverData
 
 export default function Surfaces({
   domain,
+  ownDomain,
   initialData = null,
 }: {
   domain: string;
+  /** The registrable domain, worked out on the server. */
+  ownDomain?: string;
   /** Stored discovery baked in by the SSR'd domain page — the island then
    * hydrates directly into "done" with no fetch and no idle-button flash. */
   initialData?: DiscoverData | null;
@@ -295,7 +299,7 @@ export default function Surfaces({
 
   const activeData: DiscoverData | null =
     state === "loading" ? { credentials: liveCreds, surfaces: liveSurfaces } : state === "done" ? data : null;
-  const built = buildSections(activeData, domain);
+  const built = buildSections(activeData, domain, ownDomain);
   const conventions = buildConventionRows(activeData?.detect, domain);
   const creds: Creds = activeData?.credentials ?? {};
   const hasSurfaceData = (data?.surfaces?.length ?? 0) > 0;

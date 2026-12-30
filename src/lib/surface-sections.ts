@@ -1,7 +1,7 @@
 import { KIND_ORDER, SECTION_LABEL } from "./domain-labels.ts";
 import type { DiscoveryResult } from "./discovery-schema.ts";
 import { isSdkNotCli } from "./surface-classify.ts";
-import type { DiscoveryDoc, Surface } from "./surface-view.ts";
+import { otherHost, type DiscoveryDoc, type Surface } from "./surface-view.ts";
 
 export type DiscoverData = Partial<Pick<DiscoveryResult, "summary" | "description" | "discoveredAt">> & DiscoveryDoc & { detect?: unknown };
 
@@ -14,6 +14,8 @@ export interface SurfaceEntry {
   name: string;
   href?: string;
   meta?: string;
+  /** Set when the server runs on another domain than the page's. */
+  runsOn?: string;
   surface: Surface;
 }
 
@@ -55,7 +57,7 @@ function surfaceMeta(s: Surface): string {
 /** Build the domain-page sections from discovery data only. Static catalog rows
  * are intentionally not accepted here, so they cannot merge or duplicate with
  * KV, baseline, or live discovery results. */
-export function buildSections(data: DiscoverData | null, domain: string): SurfaceSection[] {
+export function buildSections(data: DiscoverData | null, domain: string, ownDomain?: string): SurfaceSection[] {
   const surfaces = data?.surfaces ?? [];
   const discPage = (s: Surface) => (s.slug ? `/${encodeURIComponent(domain)}/${encodeURIComponent(s.slug)}/` : undefined);
   const out: SurfaceSection[] = [];
@@ -70,6 +72,7 @@ export function buildSections(data: DiscoverData | null, domain: string): Surfac
         name: surface.name,
         href: discPage(surface),
         meta: surfaceMeta(surface),
+        runsOn: otherHost(surface, ownDomain),
         surface,
       }));
 

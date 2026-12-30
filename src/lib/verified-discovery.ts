@@ -75,6 +75,33 @@ const verified = new Map<string, DiscoveryResult>([
       },
     ],
   }],
+  // Only the server for the whole API. Cloudflare's REST API, Workers bindings server and CLI
+  // come from the saved lookup.
+  ["cloudflare.com", {
+    version: 3,
+    domain: "cloudflare.com",
+    description: "Cloudflare provides cloud network, security, developer compute, storage, and AI services on its global network.",
+    summary: "Cloudflare offers a REST API, an MCP server for its whole API, an MCP server for Workers bindings, and the `wrangler` CLI.",
+    credentials: {
+      cloudflare_api_mcp_oauth: {
+        type: "oauth2",
+        label: "Cloudflare OAuth",
+        setup: "Add the server URL to your MCP client, sign in to Cloudflare, and choose the permissions the client may use.",
+      },
+    },
+    surfaces: [
+      {
+        type: "mcp", name: "Cloudflare API MCP", slug: "cloudflare-api-mcp", url: "https://mcp.cloudflare.com/mcp",
+        docs: "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
+        transports: ["streamable-http"],
+        basis: { via: "discovered", evidence: ["https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/"] },
+        auth: { status: "required", entries: [{
+          basis: { via: "discovered", evidence: ["https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/"] },
+          use: [{ id: "cloudflare_api_mcp_oauth", mechanics: { source: "well-known" } }],
+        }] },
+      },
+    ],
+  }],
 ]);
 
 export function verifiedDiscovery(domain: string) {

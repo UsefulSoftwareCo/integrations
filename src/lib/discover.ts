@@ -915,12 +915,34 @@ function merge(r: DiscoveryResult, detect: DetectionResult, emit?: Emit): Discov
     return ids;
   };
 
+  // The OAuth credential the owner declared for this MCP server, unless another
+  // surface uses it too.
+  const declaredMcpOauthCred = (surface: Surface, used: ReadonlySet<string>): readonly [string, Credential] | undefined => {
+    const declared = detect.integrationsJson?.result;
+    const own = declared?.surfaces?.find((s) => s.type === "mcp" && s.url?.replace(/\/+$/, "") === surface.url?.replace(/\/+$/, ""));
+    if (!own) return undefined;
+    for (const id of authIds(own as Surface)) {
+      const credential = declared?.credentials?.[id];
+      if (credential && !used.has(id) && isOauthCred(credential)) return [id, credential];
+    }
+    return undefined;
+  };
+
   // Ensure a detected OAuth credential exists (referenced by detected MCP auth).
   // The bind helpers rewrite the credential they get, so this must never hand
   // back one another surface uses: prefer an OAuth credential only `surface`
   // references, then an unreferenced one, else mint a fresh id.
   const ensureOauthCred = (surface?: Surface): string => {
     const used = idsUsedElsewhere(surface);
+    const declared = surface && declaredMcpOauthCred(surface, used);
+    if (declared) {
+      const [id, credential] = declared;
+      if (!r.credentials[id]) {
+        r.credentials[id] = cloneJson(credential);
+        emit?.({ kind: "credential", id, credential: r.credentials[id] });
+      }
+      return id;
+    }
     const own = surface && authIds(surface).find((id) => !used.has(id) && r.credentials[id] && isOauthCred(r.credentials[id]));
     if (own) return own;
     const free = Object.entries(r.credentials).find(([id, c]) => !used.has(id) && isOauthCred(c));

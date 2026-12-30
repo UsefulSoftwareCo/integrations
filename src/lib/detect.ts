@@ -13,6 +13,7 @@
  */
 
 import { publicFetch } from "./public-fetch.ts";
+import { readServerCard, type ApiKeyClaim, type ServerCard } from "./server-card.ts";
 import { sniffOpenApiHead } from "./spec-validate.ts";
 import { Schema } from "effect";
 import {
@@ -42,6 +43,8 @@ export interface McpDetection {
   dcr?: boolean;
   /** Client ID Metadata Document — agent uses a URL as client_id, no registration. */
   cimd?: boolean;
+  /** The server card says that calls need an API key. */
+  apiKey?: ApiKeyClaim;
 }
 
 export interface IntegrationsJsonDetection {
@@ -216,12 +219,22 @@ async function checkApiCatalog(fetchImpl: FetchLike, domain: string) {
   return out;
 }
 
-async function checkServerCard(fetchImpl: FetchLike, domain: string): Promise<McpDetection | undefined> {
+async function checkServerCard(fetchImpl: FetchLike, domain: string): Promise<{ card: ServerCard; mcp: McpDetection } | undefined> {
   const hit = await get(fetchImpl, `https://${domain}${MCP_SERVER_CARD_PATH}`);
   if (!hit) return undefined;
   const doc = asJson(hit.text, hit.res.headers.get("content-type"));
-  if (!doc || !doc.url) return undefined;
-  return { url: doc.url, source: "server-card", auth: doc.authentication?.type, authorizationServer: doc.authentication?.authorization_server };
+  const card = readServerCard(doc, `https://${domain}${MCP_SERVER_CARD_PATH}`);
+  if (!card) return undefined;
+  return {
+    card,
+    mcp: {
+      url: card.url,
+      source: "server-card",
+      auth: doc.authentication?.type,
+      authorizationServer: doc.authentication?.authorization_server,
+      ...(card.apiKey ? { apiKey: card.apiKey } : {}),
+    },
+  };
 }
 
 async function checkAgentCard(fetchImpl: FetchLike, domain: string) {
@@ -400,12 +413,24 @@ export async function detect(domain: string, fetchImpl: FetchLike = publicFetch)
   // Collect MCP endpoints from the server card + api-catalog, then probe each
   // for self-onboarding capability.
   const mcpSeen = new Map<string, McpDetection>();
-  if (serverCard) mcpSeen.set(serverCard.url, serverCard);
+  if (serverCard) mcpSeen.set(serverCard.mcp.url, serverCard.mcp);
   for (const url of apiCatalog?.mcp ?? []) if (!mcpSeen.has(url)) mcpSeen.set(url, { url, source: "api-catalog" });
   if (probedMcp && !mcpSeen.has(probedMcp)) mcpSeen.set(probedMcp, { url: probedMcp, source: "probe" });
-  const mcp = await Promise.all(
-    [...mcpSeen.values()].map(async (m) => ({ ...m, ...(await detectMcpOnboarding(fetchImpl, m.url).catch(() => ({}))) })),
+  const answers = await Promise.all(
+    [...mcpSeen.values()].map(async (m) => {
+      const onboarding: Partial<McpDetection> = await detectMcpOnboarding(fetchImpl, m.url).catch(() => ({}));
+      return { mcp: { ...m, ...onboarding }, answered: onboarding.auth !== undefined };
+    }),
   );
+  const card = serverCard?.card;
+  const cardStands = !!card && (card.documented || answers.some(({ mcp: m, answered }) => m.url === card.url && answered));
+  const mcp = answers.flatMap(({ mcp: m }): McpDetection[] => {
+    if (!card) return [m];
+    if (m.url === card.url) return cardStands ? [m] : [];
+    if (m.source !== "probe" || !card.alternates.includes(m.url)) return [m];
+    // The same server at its other address: listed once.
+    return cardStands ? [] : [{ ...m, ...(card.apiKey ? { apiKey: card.apiKey } : {}) }];
+  });
 
   // Aggregate auth — the bet — from the site's OAuth well-known: the API's
   // authorization server (DCR/CIMD/scopes) and each MCP endpoint's auth.

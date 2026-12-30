@@ -28,6 +28,7 @@
  * are injected, so it runs identically in the Worker, Bun, and tests.
  */
 import type { DetectionResult, McpDetection } from "./detect.ts";
+import type { ApiKeyClaim } from "./server-card.ts";
 import { probeMcpOnboarding } from "./detect.ts";
 import { catalogSeeds } from "./catalog-seed.ts";
 import { AddressRefused } from "./public-fetch.ts";
@@ -538,7 +539,10 @@ function seedFacts(domain: string, detect: DetectionResult): string[] {
   if (o?.tokenEndpoint) facts.push(`OAuth token endpoint: ${o.tokenEndpoint}`);
   if (o?.registrationEndpoint) facts.push(`OAuth dynamic client registration at ${o.registrationEndpoint}`);
   if (o?.scopes?.length) facts.push(`OAuth scopes: ${o.scopes.slice(0, 30).join(", ")}`);
-  for (const m of detect.mcp ?? []) facts.push(`MCP server endpoint: ${m.url}${m.auth ? ` (auth: ${m.auth})` : ""}`);
+  for (const m of detect.mcp ?? []) {
+    facts.push(`MCP server endpoint: ${m.url}${m.auth ? ` (auth: ${m.auth})` : ""}`);
+    if (m.apiKey) facts.push(`The MCP server card says calls to ${m.url} need an API key${m.apiKey.headers.length ? ` in the header ${m.apiKey.headers.map((h) => h.headerName).join(" or ")}` : ""}`);
+  }
   if (detect.apiSchema) facts.push(`OpenAPI spec published at ${detect.apiSchema.url}`);
   if (detect.apiCatalog?.docs?.length) facts.push(`Docs linked from api-catalog: ${detect.apiCatalog.docs.join(", ")}`);
   if (detect.llmsTxt) {
@@ -990,25 +994,50 @@ function merge(r: DiscoveryResult, detect: DetectionResult, emit?: Emit): Discov
     };
   };
 
+  // The owner's server card says calls need an API key. An open `initialize`
+  // doesn't contradict that. A sign-in already recorded for the surface stays.
+  const bindMcpApiKey = (surface: Surface, apiKey: ApiKeyClaim): void => {
+    if (surface.auth.status === "required") return;
+    const keys = Object.entries(r.credentials).filter(([, c]) => (c.type === "api_key" || c.type === "bearer") && !isOauthCred(c));
+    let id = keys.length === 1 ? keys[0][0] : "mcp_api_key";
+    if (keys.length !== 1) {
+      for (let n = 2; r.credentials[id]; n++) id = `mcp_api_key-${n}`;
+      const where = apiKey.headers.map((h) => `\`${h.headerName}: ${h.scheme ? `${h.scheme} ` : ""}<key>\``).join(" or ");
+      const c: Credential = {
+        type: apiKey.type,
+        label: "API key",
+        setup: `Create an API key in your account with the service.${where ? ` Send it as ${where}.` : ""}`,
+      };
+      r.credentials[id] = c;
+      emit?.({ kind: "credential", id, credential: c });
+    }
+    const basis: Basis = { via: "detected", signal: "mcp-server-card", verifiedAt };
+    const mechanics: Mechanics[] = apiKey.headers.length ? apiKey.headers.map((h) => ({ source: "http", in: "header", ...h })) : [{ source: "unknown" }];
+    surface.auth = { status: "required", entries: mechanics.map((m) => ({ use: [{ id, mechanics: m }], basis })) };
+  };
+
   // Detected MCP servers — authoritative.
   for (const mcp of detect.mcp ?? []) {
     const existing = r.surfaces.find((s) => s.type === "mcp" && s.url === mcp.url);
     if (existing) {
       existing.basis = { via: "detected", signal: "mcp:initialize", verifiedAt };
       if (mcp.dcr || mcp.cimd) bindMcpSelfOnboard(existing, mcp);
+      else if (mcp.apiKey) bindMcpApiKey(existing, mcp.apiKey);
       else if (isMcpManualOnboard(mcp)) bindMcpManualOnboard(existing, mcp);
       emit?.({ kind: "surface", surface: existing });
       continue;
     }
     // "none" describes initialize only. It neither requires OAuth nor rules
     // out tool-level auth. Use domain OAuth only when the endpoint is silent.
+    const keyOnly = mcp.apiKey && !mcp.dcr && !mcp.cimd;
     const auth: AuthStatus =
-      mcp.auth === "oauth2" || (mcp.auth === undefined && hasDetOauth)
+      !keyOnly && (mcp.auth === "oauth2" || (mcp.auth === undefined && hasDetOauth))
         ? { status: "required", entries: [{ use: [{ id: ensureOauthCred({ type: "mcp", url: mcp.url } as Surface), mechanics: { source: "well-known" } }], basis: { via: "detected", signal: "oauth-protected-resource", verifiedAt } }] }
         : { status: "unknown" };
     const s: Surface = { slug: assignSlug("MCP server", r.surfaces), name: "MCP server", type: "mcp", url: mcp.url, basis: { via: "detected", signal: "mcp:initialize", verifiedAt }, auth, notes: mcp.dcr || mcp.cimd ? "Self-onboarding (DCR/CIMD)" : undefined };
     r.surfaces.unshift(s);
     if (mcp.dcr || mcp.cimd) bindMcpSelfOnboard(s, mcp);
+    else if (mcp.apiKey) bindMcpApiKey(s, mcp.apiKey);
     else if (isMcpManualOnboard(mcp)) bindMcpManualOnboard(s, mcp);
     emit?.({ kind: "surface", surface: s });
   }
@@ -1029,6 +1058,8 @@ function merge(r: DiscoveryResult, detect: DetectionResult, emit?: Emit): Discov
 
   mergeDeclared(r, detect, emit);
 
+  // Without a summary of our own, the owner's describes the service best.
+  if (!r.summary) r.summary = detect.integrationsJson?.result?.summary?.trim() ?? "";
   if (!r.summary && r.surfaces.length) {
     r.summary = `Exposes ${[...new Set(r.surfaces.map((s) => s.type))].join(", ")} for this service.`;
   }

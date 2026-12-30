@@ -66,7 +66,7 @@ const verified = new Map<string, DiscoveryResult>([
     },
     surfaces: [
       {
-        type: "http", name: ibmRest.name, slug: "github-ibm-rest-api", url: ibmRest.endpoint, docs: ibmRest.docs,
+        type: "http", name: ibmRest.name, slug: "github-ibm-com", url: ibmRest.endpoint, docs: ibmRest.docs,
         basis: ibmBasis,
         auth: { status: "required", entries: [{
           basis: ibmBasis,

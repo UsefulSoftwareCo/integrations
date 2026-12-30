@@ -113,6 +113,7 @@ function EntryRow({ e }: { e: SurfaceEntry }) {
           <span className="disc-ename disc-ename-static">{e.name}</span>
         )}
         {e.surface && <Prov p={e.surface.basis} />}
+        {e.runsOn && <span className="disc-runs-on">runs on {e.runsOn}</span>}
         {e.meta && <span className="disc-emeta">{e.meta}</span>}
       </div>
     </li>

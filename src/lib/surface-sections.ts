@@ -1,7 +1,7 @@
 import { KIND_ORDER, SECTION_LABEL } from "./domain-labels.ts";
 import type { DiscoveryResult } from "./discovery-schema.ts";
 import { isSdkNotCli } from "./surface-classify.ts";
-import type { DiscoveryDoc, Surface } from "./surface-view.ts";
+import { otherHost, type DiscoveryDoc, type Surface } from "./surface-view.ts";
 
 export type DiscoverData = Partial<Pick<DiscoveryResult, "summary" | "description" | "discoveredAt">> & DiscoveryDoc & { detect?: unknown };
 
@@ -14,6 +14,8 @@ export interface SurfaceEntry {
   name: string;
   href?: string;
   meta?: string;
+  /** Set when the server runs on another domain than the page's. */
+  runsOn?: string;
   surface: Surface;
 }
 
@@ -70,6 +72,7 @@ export function buildSections(data: DiscoverData | null, domain: string): Surfac
         name: surface.name,
         href: discPage(surface),
         meta: surfaceMeta(surface),
+        runsOn: otherHost(surface, domain),
         surface,
       }));
 

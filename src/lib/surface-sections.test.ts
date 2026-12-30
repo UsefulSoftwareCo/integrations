@@ -65,7 +65,7 @@ describe("servers on another domain", () => {
   });
 
   test("says nothing about any host of the same domain", () => {
-    for (const url of ["https://acme.com/mcp", "https://MCP.Acme.com/mcp", "https://www.acme.com:8443/mcp", "https://acme.com./mcp", "https://api.acme.com.:8443/mcp"]) expect([url, runsOn(url)]).toEqual([url, undefined]);
+    for (const url of ["https://acme.com/mcp", "https://MCP.Acme.com/mcp", "https://www.acme.com:8443/mcp", "https://acme.com./mcp", "https://api.acme.com.:8443/mcp", "https://acme.com../mcp"]) expect([url, runsOn(url)]).toEqual([url, undefined]);
     // The page itself can be a subdomain.
     for (const page of ["docs.acme.com", "www.acme.com"]) for (const url of ["https://acme.com/mcp", "https://api.acme.com/mcp"]) expect([page, url, runsOn(url, page)]).toEqual([page, url, undefined]);
     for (const page of ["bücher.de", "xn--bcher-kva.de"]) expect(runsOn("https://mcp.bücher.de/mcp", page)).toBeUndefined();

@@ -1,4 +1,5 @@
 import featurebase from "../../curated/featurebase.json";
+import githubIbm from "../../curated/github-ibm.json";
 import type { DiscoveryResult } from "./discovery-schema.ts";
 import type { Surface } from "./surface-view.ts";
 
@@ -6,6 +7,8 @@ const rest = featurebase.interfaces.find((i) => i.format === "rest")!;
 const mcp = featurebase.interfaces.find((i) => i.format === "mcp")!;
 const restBasis = { via: "discovered", evidence: [rest.docs] } as const;
 const mcpBasis = { via: "discovered", evidence: [mcp.docs, featurebase.links.registry] } as const;
+const ibmRest = githubIbm.interfaces.find((i) => i.format === "openapi")!;
+const ibmBasis = { via: "discovered", evidence: [ibmRest.docs] } as const;
 
 // Only opt in interfaces with verified locators, stable page slugs and complete
 // credential bindings. The search catalog alone doesn't carry all three.
@@ -43,6 +46,31 @@ const verified = new Map<string, DiscoveryResult>([
         auth: { status: "required", entries: [{
           basis: mcpBasis,
           use: [{ id: "featurebase_oauth", mechanics: { source: "well-known" } }],
+        }] },
+      },
+    ],
+  }],
+  // GitHub's public API description for Enterprise Server names a placeholder host, so this
+  // record links the docs and gives the real address instead.
+  [githubIbm.domain, {
+    version: 3,
+    domain: githubIbm.domain,
+    description: githubIbm.description,
+    summary: githubIbm.tagline,
+    credentials: {
+      github_ibm_token: {
+        type: "api_key",
+        label: githubIbm.auth.methods[0]!.label,
+        setup: githubIbm.auth.methods[0]!.note,
+      },
+    },
+    surfaces: [
+      {
+        type: "http", name: ibmRest.name, slug: "github-ibm-com", url: ibmRest.endpoint, docs: ibmRest.docs,
+        basis: ibmBasis,
+        auth: { status: "required", entries: [{
+          basis: ibmBasis,
+          use: [{ id: "github_ibm_token", mechanics: { source: "http", in: "header", headerName: "Authorization", scheme: "Bearer" } }],
         }] },
       },
     ],

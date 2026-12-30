@@ -56,6 +56,19 @@ export function hostOf(url?: string): string {
   }
 }
 
+/** The host an MCP server runs on, when that isn't the service's own domain.
+ * A page names it, so that a server is never taken for the service's own. */
+export function otherHost(surface: Pick<Surface, "type" | "url">, domain: string): string | undefined {
+  if (surface.type !== "mcp" || !surface.url || !/^https?:\/\//i.test(surface.url)) return undefined;
+  // URL() gives both names the same spelling, also with non-ASCII letters.
+  const nameOf = (url: string) => hostOf(url).replace(/:\d+$/, "").toLowerCase();
+  const host = nameOf(surface.url);
+  const own = nameOf(`https://${domain}`);
+  // A template such as https://{workspace}.example.com is not a host.
+  if (!/^[a-z0-9.-]+$/.test(host) || host === own || host.endsWith(`.${own}`) || own.endsWith(`.${host}`)) return undefined;
+  return host;
+}
+
 /** Action verb for the credential's "go get it" button, by credential type. */
 export function credCta(type: string): string {
   if (type.startsWith("oauth")) return "Set up OAuth";

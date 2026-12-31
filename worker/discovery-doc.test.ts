@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import verdictsJson from "../output/mcp-endpoints.json";
 import { denylistEntries } from "../src/lib/catalog-denylist.ts";
+import { isUnusableEndpoint } from "../src/lib/endpoint-verdicts.ts";
 import { discoveryDoc, discoveryKvGet, pageDiscovery } from "./discovery-doc.ts";
 import type { Env } from "./env.ts";
 
@@ -130,7 +131,7 @@ describe("discoveryDoc", () => {
 // these stay true as it is re-probed; every domain here is synthetic.
 describe("discoveryDoc trust corrections", () => {
   const verdictUrlWith = (status: string): string => {
-    const entry = Object.entries(verdicts).find(([, v]) => v.status === status);
+    const entry = Object.entries(verdicts).find(([url, v]) => v.status === status && !isUnusableEndpoint(url));
     if (!entry) throw new Error(`no ${status} endpoint in the probe cache`);
     return entry[0];
   };
@@ -211,13 +212,62 @@ describe("discoveryDoc trust corrections", () => {
     expect(slugsOf(doc)).toEqual(["rest"]);
   });
 
-  test("an MCP surface with an unsubstituted placeholder endpoint is dropped", async () => {
+  test("a server people host themselves is shown with its docs and sign-in, but no address", async () => {
+    const auth = { status: "required", entries: [] };
+    const docs = "https://docs.selfhosted.test/mcp";
+    const addresses = [
+      "https://{workspace}.example.test/mcp",
+      "https://<your-domain>/mcp",
+      "http://127.0.0.1:8080/mcp",
+      "http://localhost:3000/mcp",
+      "stdio",
+    ];
     const doc = await discoveryDoc(
-      storedWith("placeholder.test", [
-        { type: "mcp", url: "https://{workspace}.example.test/mcp", slug: "mcp", name: "MCP", auth: { status: "unknown" } },
+      storedWith("selfhosted.test", addresses.map((url, i) => ({ type: "mcp", url, slug: `mcp-${i}`, name: "MCP", docs, auth, basis: { via: "detected", signal: "mcp:initialize" } }))),
+      origin,
+      "selfhosted.test",
+    );
+
+    expect(doc?.surfaces).toEqual(addresses.map((_, i) => ({ type: "mcp", slug: `mcp-${i}`, name: "MCP", docs, auth, basis: { via: "discovered", evidence: [docs] } })) as never);
+  });
+
+  test("without an address, a sign-in is shown as detected only where the server itself asked for one", async () => {
+    const asked = Object.entries(verdicts).find(([url, v]) => v.status === "auth" && isUnusableEndpoint(url));
+    expect(asked).toBeDefined();
+    const documented = { use: [{ id: "key", mechanics: { source: "unknown" } }], basis: discoveredNone };
+    const detected = { use: [{ id: "oauth", mechanics: { source: "well-known" } }], basis: { via: "detected", signal: "oauth-protected-resource" } };
+    const required = (...entries: object[]) => ({ status: "required", entries });
+    const server = (slug: string, url: string, auth: object) => ({ type: "mcp", url, slug, name: "MCP", docs: "https://docs.hosts.test", auth });
+    const doc = await discoveryDoc(
+      storedWith("hosts.test", [
+        server("asked", asked![0], required(detected)),
+        server("silent", "https://mcp.hosts.test/{project}", required(detected)),
+        server("local", "http://127.0.0.1:8080/mcp", required(detected)),
+        server("local-documented", "http://localhost:8080/mcp", required(documented, detected)),
+        server("placeholder-open", "https://{tenant}.hosts.test/mcp", { status: "none", basis: detected.basis }),
+        server("command", "stdio", { status: "none", basis: discoveredNone }),
       ]),
       origin,
-      "placeholder.test",
+      "hosts.test",
+    );
+
+    expect(doc?.surfaces?.map((s) => [s.slug, s.url, s.auth])).toEqual([
+      ["asked", undefined, required(detected)],
+      ["silent", undefined, { status: "unknown" }],
+      ["local", undefined, { status: "unknown" }],
+      ["local-documented", undefined, required(documented)],
+      ["placeholder-open", undefined, { status: "unknown" }],
+      ["command", undefined, { status: "none", basis: discoveredNone }],
+    ] as never);
+  });
+
+  test("a server with neither an address, docs nor a known sign-in is dropped", async () => {
+    const doc = await discoveryDoc(
+      storedWith("nothing.test", [
+        { type: "mcp", url: "/.well-known/mcp/server-card.json", slug: "mcp", name: "MCP server", auth: { status: "unknown" } },
+      ]),
+      origin,
+      "nothing.test",
     );
 
     expect(doc?.surfaces).toEqual([]);

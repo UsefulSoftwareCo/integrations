@@ -1,7 +1,14 @@
+import awesomerepos from "../../curated/awesomerepos.json";
+import blooio from "../../curated/blooio.json";
+import cashfree from "../../curated/cashfree.json";
+import datacircle from "../../curated/datacircle.json";
 import featurebase from "../../curated/featurebase.json";
 import githubIbm from "../../curated/github-ibm.json";
 import google from "../../curated/google.json";
-import type { DiscoveryResult } from "./discovery-schema.ts";
+import grafanaCloud from "../../curated/grafana-cloud.json";
+import thrivedesk from "../../curated/thrivedesk.json";
+import webability from "../../curated/webability.json";
+import type { AuthStatus, Credential, DiscoveryResult, Mechanics } from "./discovery-schema.ts";
 import type { Surface } from "./surface-view.ts";
 
 const rest = featurebase.interfaces.find((i) => i.format === "rest")!;
@@ -36,9 +43,56 @@ function googleServer(slug: string, domain: string, description: string, summary
   }];
 }
 
+interface CuratedRecord {
+  slug: string;
+  name: string;
+  tagline: string;
+  description: string;
+  domain: string;
+  auth: { methods: { type: string; label: string; note: string }[]; guide: string };
+  interfaces: { format: string; name: string; endpoint?: string; spec?: string; auth: string; docs?: string; slug?: string }[];
+  links: { docs: string };
+}
+
+const CREDENTIALS: Record<string, { id: string; type: Credential["type"]; mechanics: Mechanics }> = {
+  oauth2: { id: "oauth", type: "oauth2", mechanics: { source: "well-known" } },
+  api_key: { id: "api_key", type: "api_key", mechanics: { source: "http", in: "header", headerName: "Authorization", scheme: "Bearer" } },
+};
+const ACCEPTS: Record<string, string[]> = { oauth: ["oauth2"], api_key: ["api_key"], mixed: ["oauth2", "api_key"] };
+
+/** A curated record's hosted MCP servers and specified APIs, with the sign-in each one takes. */
+function curatedPage(record: CuratedRecord, summary = record.tagline): [string, DiscoveryResult] {
+  const prefix = record.slug.replaceAll("-", "_");
+  const open = record.auth.methods.some((method) => method.type === "none");
+  const credentials: Record<string, Credential> = {};
+  const surfaces: DiscoveryResult["surfaces"][number][] = [];
+  for (const i of record.interfaces) {
+    if (!i.endpoint || (i.format !== "mcp" && !i.spec)) continue;
+    const docs = i.docs ?? record.links.docs;
+    const basis = { via: "discovered", evidence: [docs] } as const;
+    const methods = record.auth.methods.filter((method) => ACCEPTS[i.auth]?.includes(method.type));
+    for (const method of methods) {
+      const { id, type } = CREDENTIALS[method.type];
+      credentials[`${prefix}_${id}`] = { type, label: `${record.name}: ${method.label}`, setup: `${method.note}\n\n${record.auth.guide}` };
+    }
+    // Nothing is required where a server that takes several sign-ins also works without an account.
+    const auth: AuthStatus = i.auth === "none" || (open && i.auth === "mixed")
+      ? { status: "none", basis }
+      : { status: "required", entries: methods.map((method) => ({ basis, use: [{ id: `${prefix}_${CREDENTIALS[method.type].id}`, mechanics: CREDENTIALS[method.type].mechanics }] })) };
+    const shared = { name: i.name, slug: i.slug ?? `${record.slug}-${i.format === "mcp" ? "mcp" : "api"}`, url: i.endpoint, docs, basis, auth };
+    surfaces.push(i.format === "mcp"
+      ? { ...shared, type: "mcp", transports: ["streamable-http"] }
+      : { ...shared, type: "http", spec: i.spec });
+  }
+  return [record.domain, { version: 3, domain: record.domain, description: record.description, summary, credentials, surfaces }];
+}
+
 // Only opt in interfaces with verified locators, stable page slugs and complete
 // credential bindings. The search catalog alone doesn't carry all three.
 const verified = new Map<string, DiscoveryResult>([
+  ...[awesomerepos, blooio, cashfree, datacircle, thrivedesk, webability].map((record) => curatedPage(record)),
+  // The saved lookup lists Grafana's HTTP API, its command-line tools and the self-managed MCP server.
+  curatedPage(grafanaCloud, "Grafana Cloud hosts an MCP server with a browser sign-in. Grafana also documents HTTP APIs, an MCP server to run yourself, and the k6 and gcx command-line tools."),
   ["mozilla.org", {
     version: 3,
     domain: "mozilla.org",
@@ -161,6 +215,8 @@ export function additionalSurfaces<T extends Pick<Surface, "type" | "slug" | "ur
     if (surface.slug === candidate.slug) return true;
     if (surface.type !== candidate.type) return false;
     if (!candidate.url && !candidate.spec) return true;
+    // A catalog record can have the API's description but not its address.
+    if (!candidate.url && "spec" in surface && surface.spec === candidate.spec) return true;
     if (!("url" in surface) || !surface.url) return false;
     const url = candidate.url?.replace(/\/$/, "");
     if (surface.url === url) return true;

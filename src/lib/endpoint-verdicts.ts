@@ -10,7 +10,9 @@
  *
  * This module is the one place that turns a verdict into a published fact:
  *   - dead (404/410, no such host, refused) → the MCP surface is dropped
- *   - unusable URL ({placeholder}, loopback)  → dropped
+ *   - unusable URL ({placeholder}, loopback)  → published without the URL: a
+ *     self-hosted server has no shared address, but its docs and sign-in are
+ *     real. Dropped only when it has neither
  *   - none + auth (the server answered 401/403) → the docs were wrong: `unknown`
  *   - none + live/unknown/unprobed → stays `none` with its `discovered` basis
  *
@@ -25,7 +27,7 @@
  * claim to contradict. Only MCP surfaces are touched: the probe covers nothing else.
  */
 import verdictsJson from "../../output/mcp-endpoints.json";
-import type { AuthStatus } from "./discovery-schema.ts";
+import type { AuthStatus, Basis } from "./discovery-schema.ts";
 
 export type EndpointStatus = "live" | "auth" | "dead" | "unknown";
 
@@ -53,7 +55,7 @@ export function declaresOAuth(url: string | undefined): boolean {
   return endpointVerdict(url)?.oauth === true;
 }
 
-/** Structurally unpublishable regardless of what a probe says: an unsubstituted
+/** An address nobody else can connect to, whatever a probe says: an unsubstituted
  *  `{placeholder}` copied out of docs, or a loopback address that could only
  *  ever have meant the author's own machine. */
 export function isUnusableEndpoint(url: string): boolean {
@@ -67,7 +69,7 @@ export function isUnusableEndpoint(url: string): boolean {
   }
 }
 
-/** Whether an MCP endpoint URL may be published at all. Only a positive denial
+/** Whether a search feed may list this MCP endpoint. Only a positive denial
  *  removes a record: a timeout or a 5xx means the service had a bad minute. */
 export function isPublishableMcpUrl(url: string | undefined): boolean {
   const key = url?.trim();
@@ -91,15 +93,45 @@ export function verifiedMcpAuth(url: string | undefined, auth: AuthStatus): Auth
 /** Structural, not `Pick<Surface, …>`: the render paths carry the widened view
  *  type (surface-view.ts — `type: string`, per-kind fields optional), and both
  *  it and the strict wire union must be correctable in place. */
-type SurfaceLike = { readonly type?: string; readonly url?: string; readonly auth: AuthStatus };
+type SurfaceLike = { readonly type?: string; readonly url?: string; readonly docs?: string; readonly basis?: Basis; readonly auth: AuthStatus };
 
-/** Apply the probe verdicts to a surface list: drop dead MCP endpoints and
- *  downgrade unverified public claims. Non-MCP surfaces pass through untouched. */
+/** A sign-in without its detected parts. */
+function documentedAuth(auth: AuthStatus): AuthStatus {
+  if (auth?.status === "none") return auth.basis.via === "detected" ? { status: "unknown" } : auth;
+  if (auth?.status !== "required") return auth;
+  const entries = auth.entries.filter((entry) => entry.basis.via !== "detected");
+  return entries.length > 0 || auth.entries.length === 0 ? { ...auth, entries } : { status: "unknown" };
+}
+
+/** A server without one shared address, such as one people host themselves: its
+ *  docs and sign-in, but no URL. The lookup marks every address it tried as
+ *  detected, so that mark goes too. Undefined when nothing is left to show. */
+function withoutAddress<S extends SurfaceLike>(surface: S, address: string): S | undefined {
+  const { url: _address, ...rest } = surface;
+  // A detected sign-in may be the parent domain's. Only a refusal at this very
+  // address, as in `https://mcp.example.com/{project}`, shows that it is the server's.
+  const asked = endpointVerdict(address)?.status === "auth";
+  const auth = verifiedMcpAuth(address, asked ? surface.auth : documentedAuth(surface.auth));
+  if (!surface.docs && (auth?.status ?? "unknown") === "unknown") return undefined;
+  const basis: Basis | undefined =
+    surface.basis?.via === "detected" ? { via: "discovered", evidence: surface.docs ? [surface.docs] : [] } : surface.basis;
+  return { ...rest, auth, ...(basis ? { basis } : {}) } as S;
+}
+
+/** Apply the probe verdicts to a surface list: drop dead MCP endpoints, publish
+ *  servers people host themselves without an address, and downgrade unverified
+ *  public claims. Non-MCP surfaces pass through untouched. */
 export function applyEndpointVerdicts<S extends SurfaceLike>(surfaces: readonly S[]): S[] {
   const out: S[] = [];
   for (const s of surfaces) {
     if (s.type !== "mcp") {
       out.push(s);
+      continue;
+    }
+    const url = s.url?.trim();
+    if (url && isUnusableEndpoint(url)) {
+      const shown = withoutAddress(s, url);
+      if (shown) out.push(shown);
       continue;
     }
     if (!isPublishableMcpUrl(s.url)) continue;

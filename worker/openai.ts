@@ -36,9 +36,10 @@ export function openAiChat(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response> = fetch,
   wait: (ms: number) => Promise<unknown> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): ChatFn {
-  const turn = async (body: string, charge: (usage: Usage | undefined) => void): Promise<ChatCompletion> => {
+  const turn = async (body: string, charge: (usage: Usage | undefined) => boolean): Promise<ChatCompletion> => {
     for (let attempt = 0; ; attempt++) {
       let failure: DiscoveryFailure;
+      let mayRetry = true;
       try {
         const res = await fetchImpl(url, {
           method: "POST",
@@ -47,22 +48,22 @@ export function openAiChat(
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         const reply = (await res.json().catch(() => ({}))) as ChatCompletion;
-        if (res.ok) charge(usageOf(reply));
+        if (res.ok) mayRetry = charge(usageOf(reply));
         if (res.ok && reply.choices?.[0]?.message) return reply;
         const code = reply.error?.code ?? reply.error?.type ?? (res.ok ? "no message in the reply" : "no error code");
         const passing = res.ok || res.status >= 500 || (res.status === 429 && code !== "insufficient_quota");
         failure = new DiscoveryFailure("model", `openai ${res.status} ${code}`, !passing);
       } catch (error) {
         // The model may have worked on it all the same.
-        charge(undefined);
+        mayRetry = charge(undefined);
         failure = new DiscoveryFailure("model", `openai did not answer (${error instanceof Error ? error.name : "unknown"})`);
       }
-      if (failure.permanent || attempt >= RETRIES) throw failure;
+      if (failure.permanent || !mayRetry || attempt >= RETRIES) throw failure;
       await wait(1500 * 2 ** attempt);
     }
   };
 
-  return async (messages, tools, charge = () => {}) => {
+  return async (messages, tools, charge = () => true) => {
     // OpenAI rejects an empty `tools` array, and tool_choice without tools.
     const toolOptions = tools.length ? { tools, tool_choice: "auto", parallel_tool_calls: true } : {};
     const reply = await turn(JSON.stringify({ model, messages, ...toolOptions }), charge);

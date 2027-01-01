@@ -297,6 +297,7 @@ async function withinBudget<T>(chat: ChatFn, run: (chat: ChatFn) => Promise<T>):
       if (spent >= RUN_LIMIT_USD) throw new DiscoveryFailure("model", `the run cost more than $${RUN_LIMIT_USD}`);
       return chat(messages, tools, (usage) => {
         spent += costUsd(usage);
+        return spent < RUN_LIMIT_USD;
       });
     });
   } finally {

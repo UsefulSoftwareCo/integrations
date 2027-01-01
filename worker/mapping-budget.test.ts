@@ -112,7 +112,7 @@ test("a run is charged, stops at its own limit, and is refused without room", as
   let calls = 0;
   const costly: ChatFn = async (_messages, _tools, charge) => {
     calls++;
-    charge?.({ inputTokens: 200_000, cachedTokens: 0, outputTokens: 0 });
+    charge!({ inputTokens: 200_000, cachedTokens: 0, outputTokens: 0 });
     return { message: {}, toolCalls: [{ id: "1", name: "web_search", arguments: { query: "x" } }] };
   };
   setChat(costly);
@@ -134,4 +134,18 @@ test("a run that fails on useless replies is charged for them", async () => {
   await expect(discoverWithProgress("acme.com", () => {})).rejects.toThrow("no message in the reply");
   // Three attempts at $0.25 leave no room for another reservation.
   await expect(discoverWithProgress("acme.com", () => {})).rejects.toThrow("reached its limit");
+});
+
+test("a run stops retrying once it has used up its own limit", async () => {
+  globalThis.fetch = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
+  setResolver(async () => ({ exists: true, addresses: ["1.1.1.1"] }));
+  setWebBackend({ canSearch: true, search: async () => [], scrape: async () => "text", sitemap: async () => [] });
+  let calls = 0;
+  setChat(openAiChat("sk", "m", "https://api.test", async () => {
+    calls++;
+    return Response.json({ usage: { prompt_tokens: 220_000, completion_tokens: 0 } });
+  }, async () => {}));
+  setBudget(mappingBudget(envWith("10")));
+  await expect(discoverWithProgress("acme.com", () => {})).rejects.toThrow("no message in the reply");
+  expect(calls).toBe(2);
 });

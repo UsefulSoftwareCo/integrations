@@ -130,11 +130,12 @@ export interface Usage {
   outputTokens: number;
 }
 /** `charge` hears of every call that may be billed, also one whose reply is of
- * no use. Undefined when the reply doesn't say what it used. */
+ * no use; the usage is undefined when the reply doesn't say. It answers whether
+ * the run may still spend on a retry. */
 export type ChatFn = (
   messages: unknown[],
   tools: unknown[],
-  charge?: (usage: Usage | undefined) => void,
+  charge?: (usage: Usage | undefined) => boolean,
 ) => Promise<{ message: unknown; toolCalls: ParsedToolCall[] }>;
 
 // ── injected web backend (context.dev, or a naive fallback) ───────────────────

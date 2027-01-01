@@ -49,7 +49,7 @@ describe("openAiChat", () => {
   test("reports every call that may be billed, and what it used when that is complete", async () => {
     const charged = async (...responses: Array<() => Response>) => {
       const charges: unknown[] = [];
-      await chatWith(...responses).chat([], [], (usage) => void charges.push(usage)).catch(() => {});
+      await chatWith(...responses).chat([], [], (usage) => charges.push(usage) < 2).catch(() => {});
       return charges;
     };
     const usage = { prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 4 } };
@@ -58,6 +58,8 @@ describe("openAiChat", () => {
     expect(await charged(() => Response.json({ ...reply, usage: {} }))).toEqual([undefined]);
     expect(await charged(() => Response.json({ usage }), () => Response.json({ ...reply, usage }))).toEqual([used, used]);
     expect(await charged(() => { throw new DOMException("late", "TimeoutError"); }, () => Response.json({ ...reply, usage }))).toEqual([undefined, used]);
+    // Told that the budget has no room, it doesn't try a third time.
+    expect(await charged(() => Response.json({ usage }))).toEqual([used, used]);
     expect(await charged(apiError(401, "invalid_api_key"))).toEqual([]);
   });
 

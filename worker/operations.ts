@@ -293,11 +293,11 @@ async function withinBudget<T>(chat: ChatFn, run: (chat: ChatFn) => Promise<T>):
   if (!reservation) throw new MappingLimitReached();
   let spent = 0;
   try {
-    return await run(async (...input) => {
+    return await run((messages, tools) => {
       if (spent >= RUN_LIMIT_USD) throw new DiscoveryFailure("model", `the run cost more than $${RUN_LIMIT_USD}`);
-      const turn = await chat(...input);
-      spent += costUsd(turn.usage);
-      return turn;
+      return chat(messages, tools, (usage) => {
+        spent += costUsd(usage);
+      });
     });
   } finally {
     // An unsettled reservation only makes the limits stricter.

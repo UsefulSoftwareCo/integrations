@@ -1,4 +1,4 @@
-import { DiscoveryFailure, type ChatFn } from "../src/lib/discover.ts";
+import { DiscoveryFailure, type ChatFn, type Usage } from "../src/lib/discover.ts";
 
 interface ChatCompletion {
   choices?: Array<{
@@ -20,6 +20,12 @@ function parseArgs(raw: string): Record<string, unknown> {
   }
 }
 
+/** What a reply says it used; undefined when that is incomplete. */
+function usageOf(reply: ChatCompletion): Usage | undefined {
+  const { prompt_tokens: inputTokens, completion_tokens: outputTokens, prompt_tokens_details: details } = reply.usage ?? {};
+  return inputTokens === undefined || outputTokens === undefined ? undefined : { inputTokens, outputTokens, cachedTokens: details?.cached_tokens ?? 0 };
+}
+
 /** One turn of the discovery loop. Anything but a real assistant message is a
  * DiscoveryFailure: an API error read as an empty reply is what let failed runs
  * pass for services with nothing to integrate. */
@@ -30,7 +36,7 @@ export function openAiChat(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response> = fetch,
   wait: (ms: number) => Promise<unknown> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): ChatFn {
-  const turn: (body: string) => Promise<ChatCompletion> = async (body) => {
+  const turn = async (body: string, charge: (usage: Usage | undefined) => void): Promise<ChatCompletion> => {
     for (let attempt = 0; ; attempt++) {
       let failure: DiscoveryFailure;
       try {
@@ -41,11 +47,14 @@ export function openAiChat(
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         const reply = (await res.json().catch(() => ({}))) as ChatCompletion;
+        if (res.ok) charge(usageOf(reply));
         if (res.ok && reply.choices?.[0]?.message) return reply;
         const code = reply.error?.code ?? reply.error?.type ?? (res.ok ? "no message in the reply" : "no error code");
         const passing = res.ok || res.status >= 500 || (res.status === 429 && code !== "insufficient_quota");
         failure = new DiscoveryFailure("model", `openai ${res.status} ${code}`, !passing);
       } catch (error) {
+        // The model may have worked on it all the same.
+        charge(undefined);
         failure = new DiscoveryFailure("model", `openai did not answer (${error instanceof Error ? error.name : "unknown"})`);
       }
       if (failure.permanent || attempt >= RETRIES) throw failure;
@@ -53,16 +62,12 @@ export function openAiChat(
     }
   };
 
-  return async (messages, tools) => {
+  return async (messages, tools, charge = () => {}) => {
     // OpenAI rejects an empty `tools` array, and tool_choice without tools.
     const toolOptions = tools.length ? { tools, tool_choice: "auto", parallel_tool_calls: true } : {};
-    const reply = await turn(JSON.stringify({ model, messages, ...toolOptions }));
+    const reply = await turn(JSON.stringify({ model, messages, ...toolOptions }), charge);
     const message = reply.choices![0]!.message!;
     const toolCalls = (message.tool_calls ?? []).map((tc) => ({ id: tc.id, name: tc.function.name, arguments: parseArgs(tc.function.arguments) }));
-    const { prompt_tokens: inputTokens, completion_tokens: outputTokens, prompt_tokens_details: details } = reply.usage ?? {};
-    // Left out when incomplete: the budget charges for unknown usage.
-    const usage =
-      inputTokens === undefined || outputTokens === undefined ? undefined : { inputTokens, outputTokens, cachedTokens: details?.cached_tokens ?? 0 };
-    return { message, toolCalls, ...(usage && { usage }) };
+    return { message, toolCalls };
   };
 }

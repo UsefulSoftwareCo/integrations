@@ -7,13 +7,8 @@
  * that for what it did cost when it ends. A run that never ends keeps its
  * reservation until the day is over, and in the total for good.
  */
+import type { Usage } from "../src/lib/discover.ts";
 import type { Env } from "./env.ts";
-
-export interface Usage {
-  inputTokens: number;
-  cachedTokens: number;
-  outputTokens: number;
-}
 
 /** The most one run may cost. No new model call starts beyond it. */
 export const RUN_LIMIT_USD = 1;
@@ -47,16 +42,16 @@ interface Ledger {
   day: string;
   usd: number;
 }
-type LedgerRequest = { reserve: number; limit: number; totalLimit: number } | { settle: number; reserved: number; day: string };
+type LedgerRequest = { reserve: number; limit: number; totalLimit: number } | { settle: number; reserved: number; day: string; inTotal: boolean };
 /** `total` is everything spent since the ledger began to count it. */
 export type LedgerReply = Ledger & { total: number; ok: boolean };
 
 /** The ledger's side, inside the Durable Object, which calls it one at a time. */
 export async function applyToLedger(storage: LedgerStorage, request: LedgerRequest, today = new Date().toISOString().slice(0, 10)): Promise<LedgerReply> {
   const stored = await storage.get<Ledger>("ledger");
-  // A ledger from before the total existed holds only its day: start from that.
-  let total = (await storage.get<number>("total")) ?? stored?.usd ?? 0;
   const ledger: Ledger = stored?.day === today ? stored : { day: today, usd: 0 };
+  // The total starts with the day on which it was introduced.
+  let total = (await storage.get<number>("total")) ?? ledger.usd;
   let ok = true;
   if ("reserve" in request) {
     ok = ledger.usd + request.reserve <= request.limit && total + request.reserve <= request.totalLimit;
@@ -67,7 +62,8 @@ export async function applyToLedger(storage: LedgerStorage, request: LedgerReque
   } else {
     // A reservation from yesterday is no longer in this day, but still in the total.
     ledger.usd = Math.max(0, ledger.usd + request.settle - (request.day === today ? request.reserved : 0));
-    total = Math.max(0, total + request.settle - request.reserved);
+    // One that an older version made, before a deploy, never was in the total.
+    total = Math.max(0, total + request.settle - (request.inTotal ? request.reserved : 0));
   }
   await Promise.all([storage.put("ledger", ledger), storage.put("total", total)]);
   return { ...ledger, total, ok };
@@ -94,13 +90,15 @@ export function mappingBudget(env: Pick<Env, "MCP" | "MAPPING_DAILY_USD" | "MAPP
   };
   return async () => {
     const reserved = await ask({ reserve: RUN_LIMIT_USD, limit, totalLimit });
+    // During a deploy an older ledger can answer, which doesn't know the total.
+    if (reserved.total === undefined) return null;
     if (!reserved.ok) {
       console.error(`mapping budget: no room, ${used(reserved)}`);
       return null;
     }
     return {
       settle: async (spent) => {
-        const after = await ask({ settle: spent, reserved: RUN_LIMIT_USD, day: reserved.day });
+        const after = await ask({ settle: spent, reserved: RUN_LIMIT_USD, day: reserved.day, inTotal: true });
         console.log(`mapping run cost $${spent.toFixed(4)}, ${used(after)}`);
       },
     };

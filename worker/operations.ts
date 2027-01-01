@@ -100,10 +100,10 @@ export const setBudget = (fn: Reserve | null): void => {
   reserve = fn;
 };
 
-/** Today's budget is used up. Not a fault, so it doesn't count as a failed run. */
+/** The day's or the total budget is used up. Not a fault, so it doesn't count as a failed run. */
 export class MappingLimitReached extends Error {
   constructor() {
-    super("Mapping has reached today's limit. Please try again tomorrow.");
+    super("Mapping has reached its limit for now. Please try again later.");
   }
 }
 
@@ -285,7 +285,7 @@ const packRefusal = (domain: string, message: string) =>
     }),
   );
 
-/** Run the agent on a reserved share of today's budget, and account for what its
+/** Run the agent on a reserved share of the budget, and account for what its
  * model calls really cost, also when it fails. */
 async function withinBudget<T>(chat: ChatFn, run: (chat: ChatFn) => Promise<T>): Promise<T> {
   if (!reserve) return run(chat);
@@ -300,7 +300,7 @@ async function withinBudget<T>(chat: ChatFn, run: (chat: ChatFn) => Promise<T>):
       return turn;
     });
   } finally {
-    // An unsettled reservation only makes today's limit stricter.
+    // An unsettled reservation only makes the limits stricter.
     await reservation.settle(spent).catch((error) => console.error(`mapping budget not settled: ${error instanceof Error ? error.message : String(error)}`));
   }
 }

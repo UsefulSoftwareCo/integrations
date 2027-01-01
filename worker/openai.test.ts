@@ -46,10 +46,21 @@ describe("openAiChat", () => {
     expect((await failure(chatWith(() => Response.json({})).chat([], []))).detail).toBe("openai 200 no message in the reply");
   });
 
-  test("passes on what a call used, and only when it is complete", async () => {
-    const usage = async (value: unknown) => (await chatWith(() => Response.json({ ...reply, usage: value })).chat([], [])).usage;
-    expect(await usage({ prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 4 } })).toEqual({ inputTokens: 10, outputTokens: 2, cachedTokens: 4 });
-    expect(await usage({})).toBeUndefined();
+  test("reports every call that may be billed, and what it used when that is complete", async () => {
+    const charged = async (...responses: Array<() => Response>) => {
+      const charges: unknown[] = [];
+      await chatWith(...responses).chat([], [], (usage) => charges.push(usage) < 2).catch(() => {});
+      return charges;
+    };
+    const usage = { prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 4 } };
+    const used = { inputTokens: 10, outputTokens: 2, cachedTokens: 4 };
+    expect(await charged(() => Response.json({ ...reply, usage }))).toEqual([used]);
+    expect(await charged(() => Response.json({ ...reply, usage: {} }))).toEqual([undefined]);
+    expect(await charged(() => Response.json({ usage }), () => Response.json({ ...reply, usage }))).toEqual([used, used]);
+    expect(await charged(() => { throw new DOMException("late", "TimeoutError"); }, () => Response.json({ ...reply, usage }))).toEqual([undefined, used]);
+    // Told that the budget has no room, it doesn't try a third time.
+    expect(await charged(() => Response.json({ usage }))).toEqual([used, used]);
+    expect(await charged(apiError(401, "invalid_api_key"))).toEqual([]);
   });
 
   test("leaves out tool options when there are no tools", async () => {

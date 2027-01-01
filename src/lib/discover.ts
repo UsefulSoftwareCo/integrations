@@ -124,10 +124,19 @@ export interface ParsedToolCall {
   name: string;
   arguments: Record<string, unknown>;
 }
+export interface Usage {
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+}
+/** `charge` hears of every call that may be billed, also one whose reply is of
+ * no use; the usage is undefined when the reply doesn't say. It answers whether
+ * the run may still spend on a retry. */
 export type ChatFn = (
   messages: unknown[],
   tools: unknown[],
-) => Promise<{ message: unknown; toolCalls: ParsedToolCall[]; usage?: { inputTokens: number; cachedTokens: number; outputTokens: number } }>;
+  charge?: (usage: Usage | undefined) => boolean,
+) => Promise<{ message: unknown; toolCalls: ParsedToolCall[] }>;
 
 // ── injected web backend (context.dev, or a naive fallback) ───────────────────
 

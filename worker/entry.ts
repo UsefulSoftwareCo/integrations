@@ -32,7 +32,7 @@ import {
   setWebBackend,
 } from "./operations.ts";
 import { discoveryHealth, recordRun } from "./discovery-health.ts";
-import { dailyBudget } from "./mapping-budget.ts";
+import { mappingBudget } from "./mapping-budget.ts";
 import { openAiChat } from "./openai.ts";
 import { mcpServer, wellKnownDocument, wireOwnSite } from "./own-site.ts";
 import { contextWeb, naiveWeb } from "../src/lib/contextdev.ts";
@@ -57,7 +57,7 @@ const API_JSON_CACHE_VERSION = "1";
 // alongside function tools here, so we don't set it.)
 const OPENAI_MODEL = "gpt-5.4";
 
-// Spend cap: worker/mapping-budget.ts bounds a day, and the usage limit on the
+// Spend cap: worker/mapping-budget.ts bounds a day and the total; the limit on the
 // OpenAI project bounds a month. Change the prices there with the model here.
 // To route through Cloudflare AI Gateway instead, point this at the gateway's
 // OpenAI endpoint (needs "Authenticated Gateway" off, or a cf-aig-authorization token):
@@ -69,7 +69,7 @@ const ogRuntime = { yoga: yogaWasmModule, resvg: resvgWasmModule };
  * stable per isolate, so setting these each request is idempotent. */
 function wireAi(env: Env): void {
   setRunReporter((run) => recordRun(env, run));
-  setBudget(dailyBudget(env));
+  setBudget(mappingBudget(env));
   setWebBackend(env.CONTEXT_DEV_API_KEY ? contextWeb(env.CONTEXT_DEV_API_KEY) : naiveWeb());
   setChat(
     env.OPENAI_API_KEY

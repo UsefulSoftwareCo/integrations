@@ -66,6 +66,8 @@ export interface Env {
   CONTEXT_DEV_API_KEY?: string;
   /** The most mapping may cost per day, in US dollars (worker/mapping-budget.ts). */
   MAPPING_DAILY_USD?: string;
+  /** The most mapping may cost in total, in US dollars, until this is raised. */
+  MAPPING_TOTAL_USD?: string;
   /** OpenAI API key (secret). Powers the discover extraction model. */
   OPENAI_API_KEY?: string;
   /** context.dev Logo Link public client id (brandLL_…) for the /logo proxy.
